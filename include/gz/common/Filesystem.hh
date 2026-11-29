@@ -202,7 +202,9 @@ namespace gz
         const std::string &_newDirname,
         const FilesystemWarningOp _warningOp = FSWO_LOG_WARNINGS);
 
-    /// \brief Move a file.
+    /// \brief Move a file. If the source and destination are on different
+    /// filesystems, the file is copied and then the original is removed,
+    /// since a plain rename cannot cross filesystem boundaries.
     /// \param[in] _existingFilename Full path to an existing file.
     /// \param[in] _newFilename Full path of the new file.
     /// \param[in] _warningOp Log or suppress warnings that may occur.

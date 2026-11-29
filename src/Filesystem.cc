@@ -275,6 +275,35 @@ bool common::moveFile(
 {
   std::error_code ec;
   fs::rename(_existingFilename, _newFilename, ec);
+  if (!ec)
+  {
+    return true;
+  }
+
+  // std::filesystem::rename() fails with a cross-device link error when
+  // the source and destination are on different filesystems (e.g. different
+  // partitions). Fall back to copying the file and removing the original,
+  // but only for that error: any other failure (missing source, invalid
+  // destination, ...) keeps the original behavior.
+  if (ec == std::errc::cross_device_link)
+  {
+    std::error_code copyEc;
+    auto copied = fs::copy_file(_existingFilename, _newFilename,
+        fs::copy_options::overwrite_existing, copyEc);
+    if (!copied)
+    {
+      return fsWarn("moveFile", copyEc, _warningOp);
+    }
+
+    std::error_code removeEc;
+    auto removed = fs::remove(_existingFilename, removeEc);
+    if (!removed)
+    {
+      return fsWarn("moveFile", removeEc, _warningOp);
+    }
+    return true;
+  }
+
   return fsWarn("moveFile", ec, _warningOp);
 }
 
