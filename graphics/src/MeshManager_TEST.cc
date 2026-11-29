@@ -17,6 +17,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <vector>
+
 #include "gz/common/Material.hh"
 #include "gz/common/Mesh.hh"
 #include "gz/common/Skeleton.hh"
@@ -1517,6 +1520,35 @@ TEST_F(MeshManager, LoadGLTF2Triangle)
   EXPECT_EQ(math::Vector2d(0, 1), subMeshB->TexCoord(0u));
   EXPECT_EQ(math::Vector2d(0, 1), subMeshB->TexCoord(1u));
   EXPECT_EQ(math::Vector2d(0, 1), subMeshB->TexCoord(2u));
+}
+
+/////////////////////////////////////////////////
+// glTF positions are in metres, so the rounded edges of small objects are
+// made of triangles under 1 mm2. They must be kept. Only the collapsed
+// triangle, with two corners in the same place, is removed.
+TEST_F(MeshManager, LoadGlTF2SmallTriangles)
+{
+  auto *mgr = common::MeshManager::Instance();
+  const common::Mesh *mesh = mgr->Load(
+      common::testing::TestFile("data", "small_triangles.gltf"));
+  ASSERT_NE(nullptr, mesh);
+  ASSERT_EQ(1u, mesh->SubMeshCount());
+  auto subMesh = mesh->SubMeshByIndex(0u).lock();
+  ASSERT_NE(nullptr, subMesh);
+
+  // 0.5 mm2 and 0.5 m2 triangles
+  ASSERT_EQ(6u, subMesh->IndexCount());
+  std::vector<double> areas;
+  for (unsigned int i = 0; i < subMesh->IndexCount(); i += 3)
+  {
+    const math::Vector3d a = subMesh->Vertex(subMesh->Index(i));
+    const math::Vector3d b = subMesh->Vertex(subMesh->Index(i + 1));
+    const math::Vector3d c = subMesh->Vertex(subMesh->Index(i + 2));
+    areas.push_back(0.5 * (b - a).Cross(c - a).Length());
+  }
+  std::sort(areas.begin(), areas.end());
+  EXPECT_NEAR(5e-7, areas[0], 1e-9);
+  EXPECT_NEAR(0.5, areas[1], 1e-6);
 }
 
 /////////////////////////////////////////////////
