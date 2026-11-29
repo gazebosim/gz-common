@@ -29,6 +29,10 @@
 #include <filesystem>
 #include <fstream>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif  // _WIN32
+
 // The symlink tests should always work on UNIX systems
 #ifndef _WIN32
 #define BUILD_SYMLINK_TESTS
@@ -196,6 +200,76 @@ TEST_F(FilesystemTest, moreFileOps)
   EXPECT_FALSE(moveFile("test2.tmp", "__wrong_dir__/__wrong__.tmp",
         FSWO_SUPPRESS_WARNINGS));
   EXPECT_FALSE(exists("__wrong_dir__"));
+}
+
+/////////////////////////////////////////////////
+/// \brief Test that moveFile works when the source and destination are on
+/// different filesystems (e.g. different partitions), where a plain
+/// rename fails with a cross-device link error.
+/// See https://github.com/gazebosim/gz-common/issues/533
+TEST_F(FilesystemTest, moveFileAcrossFilesystems)
+{
+#ifdef _WIN32
+  GTEST_SKIP() << "Cross-filesystem test needs POSIX stat()";
+#else
+  // Find two existing directories that live on different devices.
+  const std::vector<std::string> candidates = {
+    "/tmp", "/dev/shm", "/var/tmp", cwd()};
+  std::string srcDir;
+  std::string dstDir;
+  for (const auto &dir : candidates)
+  {
+    struct stat st;
+    if (::stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+    {
+      continue;
+    }
+    if (srcDir.empty())
+    {
+      srcDir = dir;
+      continue;
+    }
+    struct stat srcSt;
+    if (::stat(srcDir.c_str(), &srcSt) != 0)
+    {
+      continue;
+    }
+    if (st.st_dev != srcSt.st_dev)
+    {
+      dstDir = dir;
+      break;
+    }
+  }
+  if (srcDir.empty() || dstDir.empty())
+  {
+    GTEST_SKIP() << "No two directories on different filesystems found";
+  }
+
+  const std::string srcFile = joinPaths(srcDir, "gz_movefile_src.tmp");
+  const std::string dstFile = joinPaths(dstDir, "gz_movefile_dst.tmp");
+  const std::string content = "moveFile cross-filesystem test content";
+
+  {
+    std::ofstream out(srcFile);
+    ASSERT_TRUE(out.is_open()) << srcFile;
+    out << content;
+  }
+  ASSERT_TRUE(exists(srcFile));
+
+  EXPECT_TRUE(moveFile(srcFile, dstFile));
+
+  EXPECT_FALSE(exists(srcFile));
+  ASSERT_TRUE(exists(dstFile));
+
+  std::ifstream in(dstFile);
+  ASSERT_TRUE(in.is_open()) << dstFile;
+  std::string movedContent((std::istreambuf_iterator<char>(in)),
+                           (std::istreambuf_iterator<char>()));
+  in.close();
+  EXPECT_EQ(content, movedContent);
+
+  EXPECT_TRUE(removeFile(dstFile));
+#endif  // _WIN32
 }
 
 /////////////////////////////////////////////////
