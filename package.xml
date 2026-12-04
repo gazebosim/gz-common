@@ -21,6 +21,7 @@
   <depend>spdlog</depend>
   <depend>tinyxml2</depend>
   <depend>uuid</depend>
+  <depend>zlib</depend>
 
   <export>
     <build_type>cmake</build_type>
