@@ -322,7 +322,8 @@ bool common::moveFile(
     tmpPath = dstDir / ("." + dstPath.filename().string() + ".tmp-" +
                         common::Uuid().String());
     std::error_code tmpStatusEc;
-    fs::symlink_status(tmpPath, tmpStatusEc);
+    const auto tmpStatus = fs::symlink_status(tmpPath, tmpStatusEc);
+    (void)tmpStatus;
     if (tmpStatusEc)
     {
       break;
