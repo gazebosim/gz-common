@@ -912,6 +912,21 @@ TEST_P(MeshManagerLoad, LoadBoxWithDefaultStride)
   {
     EXPECT_EQ(35u, mesh->VertexCount());
     EXPECT_EQ(35u, mesh->TexCoordCount());
+
+    // The Armature_Bone/layer channel has fewer output values than
+    // keyframes, but no transform has sid "layer", so its values are never
+    // used. The animation must still load, without an error.
+    common::SkeletonPtr skeleton = mesh->MeshSkeleton();
+    ASSERT_NE(nullptr, skeleton);
+    ASSERT_EQ(1u, skeleton->AnimationCount());
+    common::SkeletonAnimation *anim = skeleton->Animation(0);
+    EXPECT_EQ(1u, anim->NodeCount());
+    EXPECT_NEAR(1.66667, anim->Length(), 1e-4);
+#ifndef _WIN32
+    common::Console::Root().RawLogger().flush();
+    EXPECT_EQ(LogContent().find("Failed to load animation channel"),
+        std::string::npos);
+#endif
   }
   EXPECT_EQ(36u, mesh->IndexCount());
   EXPECT_EQ(1u, mesh->SubMeshCount());
@@ -1673,6 +1688,47 @@ TEST_P(MeshManagerLoad, LoadMalformedPositionZeroStride)
   EXPECT_EQ(0u, mesh->SubMeshCount());
   EXPECT_EQ(0u, mesh->VertexCount());
   EXPECT_EQ(0u, mesh->IndexCount());
+}
+
+/////////////////////////////////////////////////
+// Animation channels with a stride or index past the end of the target
+// transform, or with too few output values, must be skipped. They
+// previously wrote and read out of bounds in the COLLADA loader.
+TEST_P(MeshManagerLoad, LoadMalformedAnimationOutOfRange)
+{
+  auto *mgr = common::MeshManager::Instance();
+  const common::Mesh *mesh = mgr->Load(
+      common::testing::TestFile("data",
+      "malformed_animation_out_of_range.dae"));
+  ASSERT_NE(nullptr, mesh);
+
+  if (this->forceAssimpEnv)
+    return;
+
+  common::SkeletonPtr skeleton = mesh->MeshSkeleton();
+  ASSERT_NE(nullptr, skeleton);
+  ASSERT_EQ(1u, skeleton->AnimationCount());
+  common::SkeletonAnimation *anim = skeleton->Animation(0);
+  ASSERT_TRUE(anim->HasNode("Bone"));
+
+  // Only the valid channels, (0)(3) and (7), are applied
+  math::Matrix4d expected = math::Matrix4d::Identity;
+  expected.SetTranslation(1, 3, 0);
+  EXPECT_EQ(expected, anim->PoseAt(0.0, false).at("Bone"));
+  expected.SetTranslation(2, 4, 0);
+  EXPECT_EQ(expected, anim->PoseAt(1.0, false).at("Bone"));
+
+#ifndef _WIN32
+  common::Console::Root().RawLogger().flush();
+  std::string log = LogContent();
+  EXPECT_NE(log.find("stride [64] is larger than 16"), std::string::npos);
+  EXPECT_NE(log.find("expected [32] output values but found [16]"),
+      std::string::npos);
+  EXPECT_NE(log.find("[Bone/transform(9)(9)], target element is out of "
+      "range"), std::string::npos);
+  EXPECT_NE(log.find("Unable to set component [4] of node transform "
+      "[rotationZ]"), std::string::npos);
+#endif
 }
 
 /////////////////////////////////////////////////
