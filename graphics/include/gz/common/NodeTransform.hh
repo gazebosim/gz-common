@@ -75,6 +75,9 @@ namespace gz
       public: std::string SID() const;
 
       /// \brief Set a transformation matrix component value
+      ///
+      /// An index past the end of the source values is ignored and an
+      /// error is logged.
       /// \param[in] _idx the component index
       /// \param[in] _value the value
       public: void SetComponent(const unsigned int _idx, const double _value);
