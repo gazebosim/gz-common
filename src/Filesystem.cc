@@ -275,7 +275,121 @@ bool common::moveFile(
 {
   std::error_code ec;
   fs::rename(_existingFilename, _newFilename, ec);
-  return fsWarn("moveFile", ec, _warningOp);
+  if (!ec)
+  {
+    return true;
+  }
+
+  // std::filesystem::rename() fails with a cross-device link error when
+  // the source and destination are on different filesystems (e.g. different
+  // partitions). Fall back to copying the file and removing the original,
+  // but only for that error: any other failure (missing source, invalid
+  // destination, ...) keeps the original behavior.
+  if (ec != std::errc::cross_device_link)
+  {
+    return fsWarn("moveFile", ec, _warningOp);
+  }
+
+  // Only regular files and symlinks can be recreated by copying. Anything
+  // else (directories, fifos, ...) keeps the original cross-device error
+  // instead of a confusing copy_file failure.
+  std::error_code statusEc;
+  const auto srcStatus = fs::symlink_status(_existingFilename, statusEc);
+  if (statusEc || (!fs::is_regular_file(srcStatus) &&
+                   !fs::is_symlink(srcStatus)))
+  {
+    return fsWarn("moveFile", ec, _warningOp);
+  }
+
+  const fs::path dstPath(_newFilename);
+  if (dstPath.filename().empty())
+  {
+    return fsWarn("moveFile", ec, _warningOp);
+  }
+  fs::path dstDir = dstPath.parent_path();
+  if (dstDir.empty())
+  {
+    dstDir = ".";
+  }
+
+  // Copy to a unique temporary file next to the destination first, then
+  // rename it into place. The destination is only replaced once the copy
+  // has fully succeeded, so a failed copy neither truncates an existing
+  // destination nor leaves a partial file behind.
+  fs::path tmpPath;
+  for (int attempt = 0; attempt < 10; ++attempt)
+  {
+    tmpPath = dstDir / ("." + dstPath.filename().string() + ".tmp-" +
+                        common::Uuid().String());
+    std::error_code tmpStatusEc;
+    const auto tmpStatus = fs::symlink_status(tmpPath, tmpStatusEc);
+    (void)tmpStatus;
+    if (tmpStatusEc)
+    {
+      break;
+    }
+    tmpPath.clear();
+  }
+  if (tmpPath.empty())
+  {
+    return fsWarn("moveFile", ec, _warningOp);
+  }
+
+  std::error_code copyEc;
+  if (fs::is_symlink(srcStatus))
+  {
+    // Recreate the link itself instead of copying the target's contents,
+    // so moving a symlink (including a broken one) keeps it a symlink.
+    const auto target = fs::read_symlink(_existingFilename, copyEc);
+    if (!copyEc)
+    {
+      if (fs::is_directory(_existingFilename))
+      {
+        fs::create_directory_symlink(target, tmpPath, copyEc);
+      }
+      else
+      {
+        fs::create_symlink(target, tmpPath, copyEc);
+      }
+    }
+  }
+  else
+  {
+    fs::copy_file(_existingFilename, tmpPath, fs::copy_options::none, copyEc);
+  }
+  if (copyEc)
+  {
+    std::error_code cleanupEc;
+    fs::remove(tmpPath, cleanupEc);
+    return fsWarn("moveFile", copyEc, _warningOp);
+  }
+
+  // Same filesystem as the destination, so this rename replaces any
+  // existing destination atomically.
+  std::error_code renameEc;
+  fs::rename(tmpPath, dstPath, renameEc);
+  if (renameEc)
+  {
+    std::error_code cleanupEc;
+    fs::remove(tmpPath, cleanupEc);
+    return fsWarn("moveFile", renameEc, _warningOp);
+  }
+
+  std::error_code removeEc;
+  if (!fs::remove(_existingFilename, removeEc))
+  {
+    // The source could not be removed (e.g. read-only mount), so the move
+    // failed: delete the new copy rather than leaving the file in both
+    // places.
+    std::error_code cleanupEc;
+    fs::remove(dstPath, cleanupEc);
+    if (removeEc)
+    {
+      return fsWarn("moveFile", removeEc, _warningOp);
+    }
+    return false;
+  }
+  return true;
 }
 
 /////////////////////////////////////////////////
