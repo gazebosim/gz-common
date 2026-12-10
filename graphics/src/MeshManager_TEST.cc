@@ -1286,6 +1286,7 @@ TEST_F(MeshManager, LoadPlyBox)
   EXPECT_EQ(math::Vector3d(1, 1, 1), mesh->Max());
   EXPECT_EQ(math::Vector3d(-1, -1, -1), mesh->Min());
 
+  // Check box.ply, 14 vertices because of format quirks and UV mapping
   EXPECT_EQ(14u, mesh->VertexCount());
   EXPECT_EQ(14u, mesh->NormalCount());
   EXPECT_EQ(36u, mesh->IndexCount());
