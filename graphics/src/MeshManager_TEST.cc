@@ -1272,6 +1272,35 @@ TEST_F(MeshManager, LoadFbxBox)
 }
 
 /////////////////////////////////////////////////
+// This test opens a Ply file
+TEST_F(MeshManager, LoadPlyBox)
+{
+  auto *mgr = common::MeshManager::Instance();
+  std::string meshFilename =
+    common::testing::TestFile("data", "box.ply");
+  const common::Mesh *mesh = mgr->Load(meshFilename);
+  ASSERT_NE(nullptr, mesh);
+
+  // Blender default cube, 2m x 2m x 2m, centered in origin
+  EXPECT_EQ(meshFilename, mesh->Name());
+  EXPECT_EQ(math::Vector3d(1, 1, 1), mesh->Max());
+  EXPECT_EQ(math::Vector3d(-1, -1, -1), mesh->Min());
+
+  // Check box.ply, 14 vertices because of format quirks and UV mapping
+  EXPECT_EQ(14u, mesh->VertexCount());
+  EXPECT_EQ(14u, mesh->NormalCount());
+  EXPECT_EQ(36u, mesh->IndexCount());
+  EXPECT_EQ(14u, mesh->TexCoordCount());
+  EXPECT_EQ(1u, mesh->SubMeshCount());
+  EXPECT_EQ(1u, mesh->MaterialCount());
+
+  const common::MaterialPtr mat = mesh->MaterialByIndex(0u);
+  ASSERT_TRUE(mat.get());
+
+  // Don't test materials since ply has no material information
+}
+
+/////////////////////////////////////////////////
 // This test opens a GLB file
 TEST_F(MeshManager, LoadGlTF2Box)
 {
