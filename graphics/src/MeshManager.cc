@@ -1673,16 +1673,16 @@ void MeshManager::SetAssimpEnvs()
   common::env("GZ_MESH_FORCE_ASSIMP", forceAssimpEnv);
   common::env("GZ_COLLADA_FORCE_ASSIMP", forceAssimpColladaEnv);
   this->dataPtr->forceAssimp = false;
-  this->dataPtr->forceAssimpCollada = false;
+  this->dataPtr->forceAssimpCollada = true;
   if (forceAssimpEnv == "true")
   {
     gzmsg << "Using assimp to load all mesh formats"  << std::endl;
     this->dataPtr->forceAssimp = true;
   }
-  if (forceAssimpColladaEnv == "true")
+  if (forceAssimpColladaEnv == "false")
   {
-    gzmsg << "Using assimp to load COLLADA meshes"  << std::endl;
-    this->dataPtr->forceAssimpCollada = true;
+    gzmsg << "Using ColladaLoader to load COLLADA meshes"  << std::endl;
+    this->dataPtr->forceAssimpCollada = false;
   }
 }
 
