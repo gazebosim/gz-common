@@ -508,6 +508,30 @@ unsigned int TexcoordIndexForSet(const GeometryIndices &_indices,
 }
 
 /////////////////////////////////////////////////
+/// \brief Compute the per-vertex index stride in a COLLADA <p> element from
+/// the parsed <input> offset sets. Multiple semantics may share the same
+/// offset (for example VERTEX and NORMAL both at offset="0"), so the stride
+/// is max_offset + 1 rather than the sum of input counts.
+/// \param[in] _inputs Map of semantic key to set of parsed offset values.
+/// \return Index stride (>= 1), or 0 when no valid non-negative offset exists.
+unsigned int InputStride(
+    const std::map<const unsigned int, std::set<int>> &_inputs)
+{
+  int maxOffset = -1;
+  for (const auto &input : _inputs)
+  {
+    for (int offset : input.second)
+    {
+      if (offset < 0)
+        return 0u;
+      if (offset > maxOffset)
+        maxOffset = offset;
+    }
+  }
+  return maxOffset >= 0 ? static_cast<unsigned int>(maxOffset) + 1u : 0u;
+}
+
+/////////////////////////////////////////////////
 /// \brief Metadata for a COLLADA <source> element's <float_array> and
 /// <technique_common>/<accessor> children.
 struct SourceAccessor
@@ -2269,12 +2293,17 @@ void ColladaLoader::Implementation::LoadPolylist(
   // read input elements. A vector of int is used because there can be
   // multiple TEXCOORD inputs.
   std::map<const unsigned int, std::set<int>> inputs;
-  unsigned int inputSize = 0;
   while (polylistInputXml)
   {
     std::string semantic = polylistInputXml->Attribute("semantic");
     std::string source = polylistInputXml->Attribute("source");
-    std::string offset = polylistInputXml->Attribute("offset");
+    int offsetInt = -1;
+    if (polylistInputXml->QueryIntAttribute("offset", &offsetInt) !=
+        tinyxml2::XML_SUCCESS || offsetInt < 0)
+    {
+      gzerr << "Polylist input has missing or invalid offset attribute\n";
+      return;
+    }
     if (semantic == "VERTEX")
     {
       unsigned int count = norms->size();
@@ -2282,17 +2311,16 @@ void ColladaLoader::Implementation::LoadPolylist(
           positionDupMap, normalDupMap);
       if (norms->size() > count)
         combinedVertNorms = true;
-      inputs[VERTEX].insert(gz::math::parseInt(offset));
+      inputs[VERTEX].insert(offsetInt);
     }
     else if (semantic == "NORMAL")
     {
       this->LoadNormals(source, _transform, norms, normalDupMap);
       combinedVertNorms = false;
-      inputs[NORMAL].insert(gz::math::parseInt(offset));
+      inputs[NORMAL].insert(offsetInt);
     }
     else if (semantic == "TEXCOORD")
     {
-      int offsetInt = gz::math::parseInt(offset);
       unsigned int set = 0u;
       auto setStr = polylistInputXml->Attribute("set");
       if (setStr)
@@ -2308,7 +2336,7 @@ void ColladaLoader::Implementation::LoadPolylist(
     }
     else
     {
-      inputs[otherSemantics++].insert(gz::math::parseInt(offset));
+      inputs[otherSemantics++].insert(offsetInt);
       gzwarn << "Polylist input semantic: '" << semantic << "' is currently"
           << " not supported" << std::endl;
     }
@@ -2316,8 +2344,12 @@ void ColladaLoader::Implementation::LoadPolylist(
     polylistInputXml = polylistInputXml->NextSiblingElement("input");
   }
 
-  for (const auto &input : inputs)
-    inputSize += input.second.size();
+  const unsigned int inputSize = InputStride(inputs);
+  if (inputSize == 0u)
+  {
+    gzerr << "Polylist has invalid or missing input offsets\n";
+    return;
+  }
 
   // read vcount
   // break poly into triangles
@@ -2347,12 +2379,14 @@ void ColladaLoader::Implementation::LoadPolylist(
   std::unordered_map<unsigned int, std::vector<GeometryIndices>> vertexIndexMap;
   // Reserve based on the number of positions to avoid rehashing.
   vertexIndexMap.reserve(verts->size());
-  std::vector<unsigned int> values(inputSize, 0);
 
   // Parse the index array directly (avoids ~1 string allocation per index
-  // that split() + parseInt() would incur).
+  // that split() + parseInt() would incur). Size `values` only when a single
+  // tuple can fit in `indices`, so a huge XML offset cannot trigger an OOM.
   std::vector<unsigned int> indices = parseUints(pStr,
       std::strlen(pStr) / 2 + 1);
+  std::vector<unsigned int> values(
+      inputSize <= indices.size() ? inputSize : 0u, 0);
   std::size_t polyStart = 0;
   for (unsigned int l = 0; l < vcounts.size(); ++l)
   {
@@ -2363,8 +2397,7 @@ void ColladaLoader::Implementation::LoadPolylist(
     // The last triangle of this polygon reads up to and including index
     // polyStart + vcounts[l]*inputSize - 1. Stop cleanly when the <p>
     // element holds fewer indices than <vcount> declares.
-    if (polyStart + static_cast<std::size_t>(vcounts[l]) * inputSize >
-        indices.size())
+    if (vcounts[l] > (indices.size() - polyStart) / inputSize)
     {
       gzerr << "Polylist <p> element has fewer indices than its <vcount> "
             << "declares; truncating after " << l << " polygon(s).\n";
@@ -2619,7 +2652,6 @@ void ColladaLoader::Implementation::LoadTriangles(
   bool hasVertices = false;
   bool hasNormals = false;
   bool hasTexcoords = false;
-  unsigned int offsetSize = 0;
 
   // read input elements. A vector of int is used because there can be
   // multiple TEXCOORD inputs.
@@ -2636,7 +2668,13 @@ void ColladaLoader::Implementation::LoadTriangles(
   {
     std::string semantic = trianglesInputXml->Attribute("semantic");
     std::string source = trianglesInputXml->Attribute("source");
-    std::string offset = trianglesInputXml->Attribute("offset");
+    int offsetInt = -1;
+    if (trianglesInputXml->QueryIntAttribute("offset", &offsetInt) !=
+        tinyxml2::XML_SUCCESS || offsetInt < 0)
+    {
+      gzerr << "Triangles input has missing or invalid offset attribute\n";
+      return;
+    }
     if (semantic == "VERTEX")
     {
       unsigned int count = norms->size();
@@ -2644,21 +2682,20 @@ void ColladaLoader::Implementation::LoadTriangles(
           positionDupMap, normalDupMap);
       if (norms->size() > count)
         combinedVertNorms = true;
-      inputs[VERTEX].insert(gz::math::parseInt(offset));
+      inputs[VERTEX].insert(offsetInt);
       hasVertices = true;
     }
     else if (semantic == "NORMAL")
     {
       this->LoadNormals(source, _transform, norms, normalDupMap);
       combinedVertNorms = false;
-      inputs[NORMAL].insert(gz::math::parseInt(offset));
+      inputs[NORMAL].insert(offsetInt);
 
       if (!norms->empty())
         hasNormals = true;
     }
     else if (semantic == "TEXCOORD")
     {
-      int offsetInt = gz::math::parseInt(offset);
       unsigned int set = 0u;
       auto setStr = trianglesInputXml->Attribute("set");
       if (setStr)
@@ -2675,15 +2712,19 @@ void ColladaLoader::Implementation::LoadTriangles(
     }
     else
     {
-      inputs[otherSemantics++].insert(gz::math::parseInt(offset));
+      inputs[otherSemantics++].insert(offsetInt);
       gzwarn << "Triangle input semantic: '" << semantic << "' is currently"
           << " not supported" << std::endl;
     }
     trianglesInputXml = trianglesInputXml->NextSiblingElement("input");
   }
 
-  for (const auto &input : inputs)
-    offsetSize += input.second.size();
+  const unsigned int offsetSize = InputStride(inputs);
+  if (offsetSize == 0u)
+  {
+    gzerr << "Triangles has invalid or missing input offsets\n";
+    return;
+  }
 
   tinyxml2::XMLElement *pXml = _trianglesXml->FirstChildElement("p");
   if (!pXml || !pXml->GetText())
@@ -2730,14 +2771,15 @@ void ColladaLoader::Implementation::LoadTriangles(
   // Reserve based on the number of positions to avoid rehashing.
   vertexIndexMap.reserve(verts->size());
 
-  std::vector<unsigned int> values(offsetSize);
   // Parse the index array directly (avoids ~1 string allocation per index
-  // that split() + parseInt() would incur). The loop bound also skips a
-  // trailing incomplete tuple in a truncated <p> element.
+  // that split() + parseInt() would incur). Size `values` only when a single
+  // tuple can fit in `indices`, so a huge XML offset cannot trigger an OOM.
   std::vector<unsigned int> indices = parseUints(pStr,
       std::strlen(pStr) / 2 + 1);
+  std::vector<unsigned int> values(
+      offsetSize <= indices.size() ? offsetSize : 0u);
 
-  for (std::size_t j = 0; j + offsetSize <= indices.size(); j += offsetSize)
+  for (std::size_t j = 0; offsetSize <= indices.size() - j; j += offsetSize)
   {
     for (unsigned int i = 0; i < offsetSize; ++i)
       values[i] = indices[j+i];

@@ -1995,3 +1995,85 @@ TEST_P(MeshManagerLoad, LoadMissingVisualScene)
 #endif
   }
 }
+
+/////////////////////////////////////////////////
+// Multiple <input> elements sharing the same offset (e.g. VERTEX and NORMAL
+// both at offset="0", as exported by Assimp 4+) must be read with the unique
+// offset stride rather than the sum of input counts.
+TEST_P(MeshManagerLoad, LoadSharedOffsetPolylist)
+{
+  auto *mgr = common::MeshManager::Instance();
+  const common::Mesh *mesh = mgr->Load(
+      common::testing::TestFile("data", "shared_offset_polylist.dae"));
+  ASSERT_NE(nullptr, mesh);
+  ASSERT_EQ(1u, mesh->SubMeshCount());
+  EXPECT_EQ(6u, mesh->IndexCount());
+  EXPECT_GT(mesh->VertexCount(), 0u);
+  EXPECT_EQ(mesh->VertexCount(), mesh->NormalCount());
+
+  auto subMesh = mesh->SubMeshByIndex(0u).lock();
+  ASSERT_NE(nullptr, subMesh);
+  EXPECT_EQ(gz::math::Vector3d(0, 0, 0), subMesh->Min());
+  EXPECT_EQ(gz::math::Vector3d(1, 1, 1), subMesh->Max());
+
+  bool foundYVertex = false;
+  bool foundZVertex = false;
+  for (unsigned int i = 0; i < subMesh->VertexCount(); ++i)
+  {
+    const auto &v = subMesh->Vertex(i);
+    if (v == gz::math::Vector3d(0, 1, 0))
+    {
+      EXPECT_EQ(gz::math::Vector3d(0, 0, 1), subMesh->Normal(i));
+      foundYVertex = true;
+    }
+    else if (v == gz::math::Vector3d(0, 0, 1))
+    {
+      EXPECT_EQ(gz::math::Vector3d(0, 1, 0), subMesh->Normal(i));
+      foundZVertex = true;
+    }
+  }
+  EXPECT_TRUE(foundYVertex);
+  EXPECT_TRUE(foundZVertex);
+}
+
+/////////////////////////////////////////////////
+// Multiple <input> elements sharing offset="0" combined with a separate
+// TEXCOORD input at offset="1" in a <triangles> primitive.
+TEST_P(MeshManagerLoad, LoadSharedOffsetTriangles)
+{
+  auto *mgr = common::MeshManager::Instance();
+  const common::Mesh *mesh = mgr->Load(
+      common::testing::TestFile("data", "shared_offset_triangles.dae"));
+  ASSERT_NE(nullptr, mesh);
+  ASSERT_EQ(1u, mesh->SubMeshCount());
+  EXPECT_EQ(6u, mesh->IndexCount());
+  EXPECT_GT(mesh->VertexCount(), 0u);
+  EXPECT_EQ(mesh->VertexCount(), mesh->NormalCount());
+  EXPECT_EQ(mesh->VertexCount(), mesh->TexCoordCount());
+
+  auto subMesh = mesh->SubMeshByIndex(0u).lock();
+  ASSERT_NE(nullptr, subMesh);
+  EXPECT_EQ(gz::math::Vector3d(0, 0, 0), subMesh->Min());
+  EXPECT_EQ(gz::math::Vector3d(1, 1, 1), subMesh->Max());
+
+  bool foundYVertex = false;
+  bool foundZVertex = false;
+  for (unsigned int i = 0; i < subMesh->VertexCount(); ++i)
+  {
+    const auto &v = subMesh->Vertex(i);
+    if (v == gz::math::Vector3d(0, 1, 0))
+    {
+      EXPECT_EQ(gz::math::Vector3d(0, 0, 1), subMesh->Normal(i));
+      EXPECT_EQ(gz::math::Vector2d(0, 0), subMesh->TexCoord(i));
+      foundYVertex = true;
+    }
+    else if (v == gz::math::Vector3d(0, 0, 1))
+    {
+      EXPECT_EQ(gz::math::Vector3d(0, 1, 0), subMesh->Normal(i));
+      EXPECT_EQ(gz::math::Vector2d(1, 0), subMesh->TexCoord(i));
+      foundZVertex = true;
+    }
+  }
+  EXPECT_TRUE(foundYVertex);
+  EXPECT_TRUE(foundZVertex);
+}
