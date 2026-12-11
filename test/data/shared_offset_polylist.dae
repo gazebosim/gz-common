@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <up_axis>Z_UP</up_axis>
+  </asset>
+  <library_geometries>
+    <geometry id="meshId0" name="meshId0">
+      <mesh>
+        <source id="meshId0-positions" name="meshId0-positions">
+          <float_array id="meshId0-positions-array" count="18">0 0 0 1 0 0 0 1 0 0 0 0 0 0 1 1 0 0</float_array>
+          <technique_common>
+            <accessor source="#meshId0-positions-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="meshId0-normals" name="meshId0-normals">
+          <float_array id="meshId0-normals-array" count="18">0 0 1 0 0 1 0 0 1 0 1 0 0 1 0 0 1 0</float_array>
+          <technique_common>
+            <accessor source="#meshId0-normals-array" count="6" stride="3">
+              <param name="X" type="float"/>
+              <param name="Y" type="float"/>
+              <param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="meshId0-vertices">
+          <input semantic="POSITION" source="#meshId0-positions"/>
+        </vertices>
+        <polylist count="2">
+          <input offset="0" semantic="VERTEX" source="#meshId0-vertices"/>
+          <input offset="0" semantic="NORMAL" source="#meshId0-normals"/>
+          <vcount>3 3</vcount>
+          <p>0 1 2 3 4 5</p>
+        </polylist>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="meshId0-node" name="meshId0-node" type="NODE">
+        <instance_geometry url="#meshId0"/>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene>
+    <instance_visual_scene url="#Scene"/>
+  </scene>
+</COLLADA>
