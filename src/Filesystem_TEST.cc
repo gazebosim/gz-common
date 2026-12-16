@@ -36,6 +36,7 @@
 
 #ifndef _WIN32
 #include <sys/stat.h>
+#include <unistd.h>
 #endif  // _WIN32
 
 // The symlink tests should always work on UNIX systems
@@ -343,6 +344,67 @@ TEST_F(FilesystemTest, moveFileAcrossFilesystems)
   EXPECT_TRUE(fs::is_symlink(fs::symlink_status(dstBrokenLink, linkEc)));
   EXPECT_EQ(fs::path(brokenTarget), fs::read_symlink(dstBrokenLink, linkEc));
   EXPECT_FALSE(linkEc) << linkEc.message();
+
+  // If the source cannot be removed (e.g. read-only directory), the move
+  // fails without losing data: the source and the pre-existing
+  // destination both keep their original contents, and no temporary file
+  // is left next to the destination.
+  if (::geteuid() != 0)
+  {
+    const std::string roSrcDir = joinPaths(srcDir, unique + "_ro_dir");
+    const std::string roSrc = joinPaths(roSrcDir, "src.tmp");
+    const std::string roDst = joinPaths(dstDir, unique + "_ro_dst.tmp");
+    const std::string oldDstContent = "old destination, must survive";
+    cleanup.paths.push_back(roSrcDir);
+    cleanup.paths.push_back(roDst);
+    ASSERT_TRUE(createDirectory(roSrcDir));
+    {
+      std::ofstream out(roSrc);
+      ASSERT_TRUE(out.is_open()) << roSrc;
+      out << content;
+    }
+    {
+      std::ofstream out(roDst);
+      ASSERT_TRUE(out.is_open()) << roDst;
+      out << oldDstContent;
+    }
+    std::error_code permEc;
+    fs::permissions(roSrcDir,
+        fs::perms::owner_write | fs::perms::group_write |
+        fs::perms::others_write,
+        fs::perm_options::remove, permEc);
+    ASSERT_FALSE(permEc) << permEc.message();
+
+    EXPECT_FALSE(moveFile(roSrc, roDst, FSWO_SUPPRESS_WARNINGS));
+
+    // Restore write permission so the cleanup guard can remove roSrcDir.
+    fs::permissions(roSrcDir, fs::perms::owner_write,
+        fs::perm_options::add, permEc);
+    EXPECT_FALSE(permEc) << permEc.message();
+
+    ASSERT_TRUE(exists(roSrc));
+    {
+      std::ifstream in(roSrc);
+      ASSERT_TRUE(in.is_open()) << roSrc;
+      std::string srcContent((std::istreambuf_iterator<char>(in)),
+                             (std::istreambuf_iterator<char>()));
+      EXPECT_EQ(content, srcContent);
+    }
+    ASSERT_TRUE(exists(roDst));
+    {
+      std::ifstream in(roDst);
+      ASSERT_TRUE(in.is_open()) << roDst;
+      std::string dstContent((std::istreambuf_iterator<char>(in)),
+                             (std::istreambuf_iterator<char>()));
+      EXPECT_EQ(oldDstContent, dstContent);
+    }
+    for (const auto &entry : fs::directory_iterator(dstDir, permEc))
+    {
+      const std::string name = entry.path().filename().string();
+      EXPECT_EQ(std::string::npos, name.find(unique + "_ro_dst.tmp.tmp-"))
+          << "temporary file left behind: " << entry.path();
+    }
+  }
 
   // Directories are not moved across filesystems by the fallback.
   const std::string srcSubDir = joinPaths(srcDir, unique + "_dir");

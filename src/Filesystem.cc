@@ -323,8 +323,9 @@ bool common::moveFile(
                         common::Uuid().String());
     std::error_code tmpStatusEc;
     const auto tmpStatus = fs::symlink_status(tmpPath, tmpStatusEc);
-    (void)tmpStatus;
-    if (tmpStatusEc)
+    // Don't rely on the error code to mean "doesn't exist": some standard
+    // libraries report file_type::not_found without setting it.
+    if (!fs::exists(tmpStatus))
     {
       break;
     }
@@ -335,28 +336,36 @@ bool common::moveFile(
     return fsWarn("moveFile", ec, _warningOp);
   }
 
-  std::error_code copyEc;
-  if (fs::is_symlink(srcStatus))
+  // Copy a regular file, or recreate a symlink (including a broken one)
+  // instead of copying its target's contents, so moving a symlink keeps
+  // it a symlink.
+  const auto copyOrLink = [&srcStatus](const fs::path &_from,
+                                       const fs::path &_to,
+                                       std::error_code &_ec)
   {
-    // Recreate the link itself instead of copying the target's contents,
-    // so moving a symlink (including a broken one) keeps it a symlink.
-    const auto target = fs::read_symlink(_existingFilename, copyEc);
-    if (!copyEc)
+    if (fs::is_symlink(srcStatus))
     {
-      if (fs::is_directory(_existingFilename))
+      const auto target = fs::read_symlink(_from, _ec);
+      if (!_ec)
       {
-        fs::create_directory_symlink(target, tmpPath, copyEc);
-      }
-      else
-      {
-        fs::create_symlink(target, tmpPath, copyEc);
+        if (fs::is_directory(_from))
+        {
+          fs::create_directory_symlink(target, _to, _ec);
+        }
+        else
+        {
+          fs::create_symlink(target, _to, _ec);
+        }
       }
     }
-  }
-  else
-  {
-    fs::copy_file(_existingFilename, tmpPath, fs::copy_options::none, copyEc);
-  }
+    else
+    {
+      fs::copy_file(_from, _to, fs::copy_options::none, _ec);
+    }
+  };
+
+  std::error_code copyEc;
+  copyOrLink(_existingFilename, tmpPath, copyEc);
   if (copyEc)
   {
     std::error_code cleanupEc;
@@ -364,30 +373,39 @@ bool common::moveFile(
     return fsWarn("moveFile", copyEc, _warningOp);
   }
 
+  // Remove the source before renaming the copy into place. If removal
+  // fails (e.g. read-only mount), the destination has not been touched
+  // yet, so deleting the temporary copy loses nothing: the source and any
+  // existing destination both keep their original contents.
+  std::error_code removeEc;
+  if (!fs::remove(_existingFilename, removeEc) && removeEc)
+  {
+    std::error_code cleanupEc;
+    fs::remove(tmpPath, cleanupEc);
+    return fsWarn("moveFile", removeEc, _warningOp);
+  }
+  // remove() returning false with no error means the source was already
+  // gone (e.g. removed by another process); the temporary copy is then
+  // the only one left, so keep going and put it in place.
+
   // Same filesystem as the destination, so this rename replaces any
   // existing destination atomically.
   std::error_code renameEc;
   fs::rename(tmpPath, dstPath, renameEc);
   if (renameEc)
   {
-    std::error_code cleanupEc;
-    fs::remove(tmpPath, cleanupEc);
-    return fsWarn("moveFile", renameEc, _warningOp);
-  }
-
-  std::error_code removeEc;
-  if (!fs::remove(_existingFilename, removeEc))
-  {
-    // The source could not be removed (e.g. read-only mount), so the move
-    // failed: delete the new copy rather than leaving the file in both
-    // places.
-    std::error_code cleanupEc;
-    fs::remove(dstPath, cleanupEc);
-    if (removeEc)
+    // The source is already gone, so the temporary copy is the only one
+    // left: try to put it back where the source was rather than deleting
+    // it. If even that fails, leave the temporary file in place instead
+    // of losing the data.
+    std::error_code restoreEc;
+    copyOrLink(tmpPath, _existingFilename, restoreEc);
+    if (!restoreEc)
     {
-      return fsWarn("moveFile", removeEc, _warningOp);
+      std::error_code cleanupEc;
+      fs::remove(tmpPath, cleanupEc);
     }
-    return false;
+    return fsWarn("moveFile", renameEc, _warningOp);
   }
   return true;
 }
