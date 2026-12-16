@@ -50,10 +50,12 @@ class MeshManagerLoad : public common::testing::AutoLogFixture,
     this->forceAssimpEnv = this->GetParam();
     if (this->forceAssimpEnv)
     {
+      common::setenv("GZ_COLLADA_FORCE_ASSIMP", "true");
       common::setenv("GZ_MESH_FORCE_ASSIMP", "true");
     }
     else
     {
+      common::setenv("GZ_COLLADA_FORCE_ASSIMP", "false");
       common::setenv("GZ_MESH_FORCE_ASSIMP", "false");
     }
     common::MeshManager::Instance()->SetAssimpEnvs();
@@ -62,6 +64,7 @@ class MeshManagerLoad : public common::testing::AutoLogFixture,
   protected: void TearDown() override
   {
     common::unsetenv("GZ_MESH_FORCE_ASSIMP");
+    common::unsetenv("GZ_COLLADA_FORCE_ASSIMP");
     common::MeshManager::Instance()->SetAssimpEnvs();
     common::MeshManager::Instance()->RemoveAll();
     common::testing::AutoLogFixture::TearDown();
