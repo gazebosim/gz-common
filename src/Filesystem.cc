@@ -312,15 +312,36 @@ bool common::moveFile(
     dstDir = ".";
   }
 
+  // Check the destination up front, before the source is removed below:
+  // renaming the temporary copy onto an existing directory would fail
+  // after the source is already gone. The parent must be an existing
+  // directory; that it is writable is proven by creating the temporary
+  // copy in it, which also happens before the source is touched.
+  std::error_code dstEc;
+  const auto dstStatus = fs::symlink_status(dstPath, dstEc);
+  if (!dstEc && fs::is_directory(dstStatus))
+  {
+    return fsWarn("moveFile",
+        std::make_error_code(std::errc::is_a_directory), _warningOp);
+  }
+  std::error_code dstDirEc;
+  const auto dstDirStatus = fs::status(dstDir, dstDirEc);
+  if (dstDirEc || !fs::is_directory(dstDirStatus))
+  {
+    return fsWarn("moveFile", dstDirEc ? dstDirEc :
+        std::make_error_code(std::errc::not_a_directory), _warningOp);
+  }
+
   // Copy to a unique temporary file next to the destination first, then
   // rename it into place. The destination is only replaced once the copy
   // has fully succeeded, so a failed copy neither truncates an existing
-  // destination nor leaves a partial file behind.
+  // destination nor leaves a partial file behind. The temporary name is
+  // short and fixed-length so a valid destination name near NAME_MAX
+  // does not make the temporary name exceed it.
   fs::path tmpPath;
   for (int attempt = 0; attempt < 10; ++attempt)
   {
-    tmpPath = dstDir / ("." + dstPath.filename().string() + ".tmp-" +
-                        common::Uuid().String());
+    tmpPath = dstDir / (".gz-tmp-" + common::Uuid().String());
     std::error_code tmpStatusEc;
     const auto tmpStatus = fs::symlink_status(tmpPath, tmpStatusEc);
     // Don't rely on the error code to mean "doesn't exist": some standard
@@ -404,6 +425,14 @@ bool common::moveFile(
     {
       std::error_code cleanupEc;
       fs::remove(tmpPath, cleanupEc);
+    }
+    else if (FSWO_LOG_WARNINGS == _warningOp)
+    {
+      // The temporary copy is now the only one left; tell the user
+      // where it is so the data can be recovered by hand.
+      gzwarn << "Failed common::moveFile: could not restore ["
+        << _existingFilename << "], the file is left at ["
+        << tmpPath.string() << "]\n";
     }
     return fsWarn("moveFile", renameEc, _warningOp);
   }

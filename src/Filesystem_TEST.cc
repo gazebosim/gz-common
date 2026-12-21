@@ -27,6 +27,7 @@
 
 #include <gz/common/testing/Utils.hh>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -375,6 +376,18 @@ TEST_F(FilesystemTest, moveFileAcrossFilesystems)
         fs::perm_options::remove, permEc);
     ASSERT_FALSE(permEc) << permEc.message();
 
+    // Snapshot any pre-existing temporary files so only a new leftover
+    // from this move is flagged below.
+    std::vector<std::string> tmpBefore;
+    for (const auto &entry : fs::directory_iterator(dstDir, permEc))
+    {
+      const std::string name = entry.path().filename().string();
+      if (name.rfind(".gz-tmp-", 0) == 0)
+      {
+        tmpBefore.push_back(name);
+      }
+    }
+
     EXPECT_FALSE(moveFile(roSrc, roDst, FSWO_SUPPRESS_WARNINGS));
 
     // Restore write permission so the cleanup guard can remove roSrcDir.
@@ -401,9 +414,59 @@ TEST_F(FilesystemTest, moveFileAcrossFilesystems)
     for (const auto &entry : fs::directory_iterator(dstDir, permEc))
     {
       const std::string name = entry.path().filename().string();
-      EXPECT_EQ(std::string::npos, name.find(unique + "_ro_dst.tmp.tmp-"))
-          << "temporary file left behind: " << entry.path();
+      if (name.rfind(".gz-tmp-", 0) == 0)
+      {
+        EXPECT_NE(tmpBefore.end(),
+            std::find(tmpBefore.begin(), tmpBefore.end(), name))
+            << "temporary file left behind: " << entry.path();
+      }
     }
+  }
+
+  // A destination that is an existing directory fails up front, before
+  // the source is removed: both keep their original contents.
+  const std::string dirDstSrc = joinPaths(srcDir, unique + "_dirdst_src.tmp");
+  const std::string dirDst = joinPaths(dstDir, unique + "_dirdst");
+  cleanup.paths.push_back(dirDstSrc);
+  cleanup.paths.push_back(dirDst);
+  {
+    std::ofstream out(dirDstSrc);
+    ASSERT_TRUE(out.is_open()) << dirDstSrc;
+    out << content;
+  }
+  ASSERT_TRUE(createDirectory(dirDst));
+  EXPECT_FALSE(moveFile(dirDstSrc, dirDst, FSWO_SUPPRESS_WARNINGS));
+  ASSERT_TRUE(exists(dirDstSrc));
+  {
+    std::ifstream in(dirDstSrc);
+    ASSERT_TRUE(in.is_open()) << dirDstSrc;
+    std::string srcContent((std::istreambuf_iterator<char>(in)),
+                           (std::istreambuf_iterator<char>()));
+    EXPECT_EQ(content, srcContent);
+  }
+  EXPECT_TRUE(isDirectory(dirDst));
+
+  // A destination name near NAME_MAX still moves: the temporary name
+  // used for the copy does not grow with the destination name.
+  const std::string longSrc = joinPaths(srcDir, unique + "_long_src.tmp");
+  const std::string longDst = joinPaths(dstDir,
+      unique + "_" + std::string(180, 'a') + ".tmp");
+  cleanup.paths.push_back(longSrc);
+  cleanup.paths.push_back(longDst);
+  {
+    std::ofstream out(longSrc);
+    ASSERT_TRUE(out.is_open()) << longSrc;
+    out << content;
+  }
+  EXPECT_TRUE(moveFile(longSrc, longDst));
+  EXPECT_FALSE(exists(longSrc));
+  ASSERT_TRUE(exists(longDst));
+  {
+    std::ifstream in(longDst);
+    ASSERT_TRUE(in.is_open()) << longDst;
+    std::string movedContent((std::istreambuf_iterator<char>(in)),
+                             (std::istreambuf_iterator<char>()));
+    EXPECT_EQ(content, movedContent);
   }
 
   // Directories are not moved across filesystems by the fallback.
