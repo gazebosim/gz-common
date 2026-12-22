@@ -8,6 +8,32 @@ release will remove the deprecated code.
 
 ## Gazebo Common 7.X to 8.X
 
+### Modifications
+
+1. `AssimpLoader` is now the default loader for COLLADA (`.dae`) meshes in
+   `MeshManager` (`STLLoader` and `OBJLoader` remain the defaults for STL and
+   OBJ).
+
+   * **Environment variables:** Set `GZ_COLLADA_FORCE_ASSIMP=false` to revert
+     to `ColladaLoader`. `GZ_MESH_FORCE_ASSIMP=true` still forces
+     `AssimpLoader` for all formats; `GZ_MESH_FORCE_ASSIMP=false` with
+     `GZ_COLLADA_FORCE_ASSIMP=true` logs a warning while using `AssimpLoader`
+     for COLLADA and custom loaders for STL and OBJ.
+
+   * **Behavioral differences from `ColladaLoader`:**
+     * **Vertex deduplication:** Identical vertices are merged, so meshes may
+       report fewer vertices, normals, or texture coordinates for the same
+       geometry.
+     * **Skinned meshes (`<bind_shape_matrix>`):** `<bind_shape_matrix>` is
+       folded into bone inverse bind transforms instead of baked into raw
+       vertices. For non-identity matrices, `SubMesh::Vertex()` and skeleton
+       rest-pose transforms (`SkeletonNode::Transform()`,
+       `InverseBindTransform()`) differ, which may offset or rotate static
+       `<model>` visuals and animated `<actor>` meshes (e.g., with external BVH
+       animations).
+     * **Materials and textures:** Redundant materials are deduplicated
+       (potentially reducing `MaterialCount()`). Normal, emissive, and
+       specular maps are loaded in addition to diffuse textures.
 
 ## Gazebo Common 6.X to 7.X
 
