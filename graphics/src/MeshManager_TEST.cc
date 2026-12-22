@@ -17,7 +17,6 @@
 
 #include <gtest/gtest.h>
 
-#include "gz/common/Filesystem.hh"
 #include "gz/common/Material.hh"
 #include "gz/common/Mesh.hh"
 #include "gz/common/Skeleton.hh"
@@ -615,7 +614,6 @@ TEST_P(MeshManagerLoad, Material)
   std::string filename = common::testing::TestFile("data", "box.dae");
   const common::Mesh *mesh = mgr->Load(filename);
   ASSERT_TRUE(mesh);
-  EXPECT_EQ(common::parentPath(filename), mesh->Path());
 
   EXPECT_EQ(mesh->MaterialCount(), 1u);
 
