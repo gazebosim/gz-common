@@ -1149,6 +1149,7 @@ Mesh *AssimpLoader::Load(const std::string &_filename)
     gzerr << "Unable to import mesh [" << _filename << "]" << std::endl;
     return mesh;
   }
+  mesh->SetPath(path);
   auto& rootNode = scene->mRootNode;
   const std::string extension = this->dataPtr->GetFileExtension();
 
