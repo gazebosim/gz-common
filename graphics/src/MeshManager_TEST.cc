@@ -1998,3 +1998,48 @@ TEST_P(MeshManagerLoad, LoadMissingVisualScene)
 #endif
   }
 }
+
+/////////////////////////////////////////////////
+// This tests the interaction of the environment variables
+// GZ_COLLADA_FORCE_ASSIMP and GZ_MESH_FORCE_ASSIMP
+TEST_F(MeshManager, EnvVariablesInteraction)
+{
+  struct Case
+  {
+    const char *assimpMesh;     // nullptr = unset
+    const char *assimpCollada;  // nullptr = unset
+    bool expectAssimpCollada;
+    bool expectAssimpOther;
+  };
+  const std::vector<Case> cases = {
+    {nullptr, nullptr, true,  false},  // defaults
+    {"false", "false", false, false},  // all custom
+    {"true",  "true",  true,  true},   // all assimp
+    {"true",  "false", true,  true},   // all assimp
+    {"false", "true",  true,  false},  // collada=assimp, others=custom
+  };
+  auto *mgr = common::MeshManager::Instance();
+  const auto dae = common::testing::TestFile("data", "xy_square_lines.dae");
+  const auto obj = common::testing::TestFile("data", "box.obj");
+  const auto stl = common::testing::TestFile("data", "cube.stl");
+
+  for (const auto &c : cases)
+  {
+    mgr->RemoveAll();
+    c.assimpMesh ? common::setenv("GZ_MESH_FORCE_ASSIMP", c.assimpMesh)
+                 : common::unsetenv("GZ_MESH_FORCE_ASSIMP");
+    c.assimpCollada ? common::setenv("GZ_COLLADA_FORCE_ASSIMP", c.assimpCollada)
+                    : common::unsetenv("GZ_COLLADA_FORCE_ASSIMP");
+    const auto *daeMesh = mgr->Load(dae);
+    const auto *objMesh = mgr->Load(obj);
+    const auto *stlMesh = mgr->Load(stl);
+    ASSERT_NE(nullptr, daeMesh);
+    ASSERT_NE(nullptr, objMesh);
+    ASSERT_NE(nullptr, stlMesh);
+    EXPECT_EQ(c.expectAssimpCollada ? 4u : 8u, daeMesh->VertexCount());
+    EXPECT_EQ(c.expectAssimpOther ? 24u : 36u, objMesh->VertexCount());
+    EXPECT_EQ(c.expectAssimpOther ? 24u : 36u, stlMesh->VertexCount());
+  }
+  common::unsetenv("GZ_MESH_FORCE_ASSIMP");
+  common::unsetenv("GZ_COLLADA_FORCE_ASSIMP");
+}
