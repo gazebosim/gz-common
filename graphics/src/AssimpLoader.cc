@@ -1107,6 +1107,11 @@ AssimpLoader::AssimpLoader()
 {
   Assimp::setAiAssertHandler(ThrowOnAssimpAssert);
   this->dataPtr->importer.SetPropertyBool(AI_CONFIG_PP_FD_REMOVE, true);
+  // aiProcess_FindDegenerates must only remove triangles with collapsed
+  // corners. Its area check also removes every triangle smaller than 1e-6
+  // in file units: in a glTF file (metres) all triangles under 1 mm2, which
+  // are real geometry on the rounded edges of small objects.
+  this->dataPtr->importer.SetPropertyBool(AI_CONFIG_PP_FD_CHECKAREA, false);
   this->dataPtr->importer.SetPropertyBool(
       AI_CONFIG_IMPORT_REMOVE_EMPTY_BONES, false);
   this->dataPtr->importer.SetPropertyBool(
