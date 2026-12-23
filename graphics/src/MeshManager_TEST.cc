@@ -444,12 +444,12 @@ TEST_P(MeshManagerLoad, MergeSubMeshes)
   EXPECT_EQ(math::Vector3d(0, 0, 1), mergedSubmesh->Normal(4u));
   EXPECT_EQ(math::Vector3d(0, 0, 1), mergedSubmesh->Normal(5u));
 
-  EXPECT_EQ(0u, mergedSubmesh->Index(0u));
-  EXPECT_EQ(1u, mergedSubmesh->Index(1u));
-  EXPECT_EQ(2u, mergedSubmesh->Index(2u));
-  EXPECT_EQ(3u, mergedSubmesh->Index(3u));
-  EXPECT_EQ(4u, mergedSubmesh->Index(4u));
-  EXPECT_EQ(5u, mergedSubmesh->Index(5u));
+  EXPECT_EQ(0, mergedSubmesh->Index(0u));
+  EXPECT_EQ(1, mergedSubmesh->Index(1u));
+  EXPECT_EQ(2, mergedSubmesh->Index(2u));
+  EXPECT_EQ(3, mergedSubmesh->Index(3u));
+  EXPECT_EQ(4, mergedSubmesh->Index(4u));
+  EXPECT_EQ(5, mergedSubmesh->Index(5u));
 
   EXPECT_EQ(math::Vector2d(0, 1), mergedSubmesh->TexCoordBySet(0u, 0u));
   EXPECT_EQ(math::Vector2d(0, 1), mergedSubmesh->TexCoordBySet(1u, 0u));
@@ -1411,7 +1411,7 @@ TEST_F(MeshManager, LoadGlbPbrAsset)
 
   EXPECT_EQ(meshFilename, mesh->Name());
 
-  EXPECT_EQ(mesh->SubMeshCount(), 7);
+  EXPECT_EQ(mesh->SubMeshCount(), 7u);
   EXPECT_STREQ("Floor", mesh->SubMeshByIndex(0).lock()->Name().c_str());
   EXPECT_STREQ("SquareShelf", mesh->SubMeshByIndex(1).lock()->Name().c_str());
   EXPECT_STREQ("OpenRoboticsLogo.002",
@@ -1444,8 +1444,8 @@ TEST_F(MeshManager, LoadGlbPbrAsset)
   // Check the texture data itself
   auto img = material->TextureData();
   ASSERT_NE(img, nullptr);
-  EXPECT_EQ(img->Width(), 512);
-  EXPECT_EQ(img->Height(), 512);
+  EXPECT_EQ(img->Width(), 512u);
+  EXPECT_EQ(img->Height(), 512u);
   // A black and a white pixel
   EXPECT_EQ(img->Pixel(0, 0), math::Color(0.0f, 0.0f, 0.0f, 1.0f));
   EXPECT_EQ(img->Pixel(100, 100), math::Color(1.0f, 1.0f, 1.0f, 1.0f));
@@ -1464,13 +1464,13 @@ TEST_F(MeshManager, LoadGlbPbrAsset)
   EXPECT_FLOAT_EQ(pbr->RoughnessMapData()->Pixel(256, 256).R(),
                   124.0f / 255.0f);
 
-  EXPECT_EQ(pbr->LightMapTexCoordSet(), 1);
+  EXPECT_EQ(pbr->LightMapTexCoordSet(), 1u);
   EXPECT_NE(pbr->LightMapData(), nullptr);
 
   // Mesh has 3 animations
   auto skel = mesh->MeshSkeleton();
   ASSERT_NE(skel, nullptr);
-  ASSERT_EQ(skel->AnimationCount(), 3);
+  ASSERT_EQ(skel->AnimationCount(), 3u);
   EXPECT_STREQ("Action1", skel->Animation(0)->Name().c_str());
   EXPECT_STREQ("Action2", skel->Animation(1)->Name().c_str());
   EXPECT_STREQ("Action3", skel->Animation(2)->Name().c_str());
