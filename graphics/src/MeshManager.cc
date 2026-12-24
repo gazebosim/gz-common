@@ -1692,7 +1692,8 @@ void MeshManager::SetAssimpEnvs()
   }
   else if (forceAssimpColladaEnv == "false")
   {
-    gzmsg << "Using ColladaLoader to load COLLADA meshes" << std::endl;
+    gzmsg << "Using ColladaLoader to load COLLADA meshes. ColladaLoader will "
+          << "be removed in a future release." << std::endl;
     this->dataPtr->forceAssimpCollada = false;
   }
   else

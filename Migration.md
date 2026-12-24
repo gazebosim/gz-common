@@ -12,7 +12,7 @@ release will remove the deprecated code.
 
 1. `AssimpLoader` is now the default loader for COLLADA (`.dae`) meshes in
    `MeshManager` (`STLLoader` and `OBJLoader` remain the defaults for STL and
-   OBJ).
+   OBJ). `ColladaLoader` will be removed in a future release.
 
    * **Environment variables:** Set `GZ_COLLADA_FORCE_ASSIMP=false` to revert
      to `ColladaLoader`. `GZ_MESH_FORCE_ASSIMP=true` still forces
