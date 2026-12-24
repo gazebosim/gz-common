@@ -15,6 +15,7 @@
  *
  */
 
+#include <gz/common/Console.hh>
 #include <gz/common/NodeTransform.hh>
 
 #include <iostream>
@@ -99,6 +100,13 @@ std::string NodeTransform::SID() const
 //////////////////////////////////////////////////
 void NodeTransform::SetComponent(const unsigned int _idx, const double _value)
 {
+  if (_idx >= this->dataPtr->source.size())
+  {
+    gzerr << "Unable to set component [" << _idx << "] of node transform ["
+          << this->dataPtr->sid << "], it only has ["
+          << this->dataPtr->source.size() << "] values." << std::endl;
+    return;
+  }
   this->dataPtr->source[_idx] = _value;
 }
 

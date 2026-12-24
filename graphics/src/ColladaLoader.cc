@@ -1351,6 +1351,29 @@ void ColladaLoader::Implementation::LoadAnimationSet(tinyxml2::XMLElement *_xml,
             gz::math::parseInt(strideAttribute));
       }
 
+      // A transform has at most 16 values (4x4 matrix), so a target element
+      // can be at most (3)(3) and a stride at most 16. The output array must
+      // also hold a value (or stride values) for every keyframe. If any of
+      // these does not hold, the channel's values are not applied.
+      std::string channelError;
+      const std::size_t valuesPerFrame = (idx1 == -1) ? stride : 1u;
+      if (idx2 != -1 && (idx1 > 3 || idx2 > 3))
+      {
+        channelError = "target element is out of range";
+      }
+      else if (idx1 == -1 && stride > 16)
+      {
+        channelError = "stride [" + std::to_string(stride) +
+            "] is larger than 16";
+      }
+      else if (values.size() < times.size() * valuesPerFrame)
+      {
+        channelError = "expected [" +
+            std::to_string(times.size() * valuesPerFrame) +
+            "] output values but found [" + std::to_string(values.size()) +
+            "]";
+      }
+
       SkeletonNode *targetNode = _skel->NodeById(targetBone);
       if (targetNode == nullptr)
       {
@@ -1377,6 +1400,7 @@ void ColladaLoader::Implementation::LoadAnimationSet(tinyxml2::XMLElement *_xml,
       // the nodes are identified by `name` in this loader. Here, we resolve
       // `targetBone` to the node's `name` to prevent missing animations.
       std::string targetBoneName = targetNode->Name();
+      bool channelErrorLogged = false;
       for (unsigned int i = 0; i < times.size(); ++i)
       {
         if (animation[targetBoneName].find(times[i]) ==
@@ -1402,7 +1426,16 @@ void ColladaLoader::Implementation::LoadAnimationSet(tinyxml2::XMLElement *_xml,
           NodeTransform *nt = &((*frame)[j]);
           if (nt->SID() == targetTrans)
           {
-            if (idx1 != -1)
+            if (!channelError.empty())
+            {
+              if (!channelErrorLogged)
+              {
+                gzerr << "Failed to load animation channel [" << targetStr
+                      << "], " << channelError << "." << std::endl;
+                channelErrorLogged = true;
+              }
+            }
+            else if (idx1 != -1)
             {
               int index = (idx2 == -1) ? idx1 : (idx1 * 4) + idx2;
               nt->SetComponent(index, values[i]);
