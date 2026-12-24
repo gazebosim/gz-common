@@ -23,11 +23,22 @@
 #include <gz/common/Filesystem.hh>
 #include <gz/common/TempDirectory.hh>
 #include <gz/common/Util.hh>
+#include <gz/common/Uuid.hh>
 
 #include <gz/common/testing/Utils.hh>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif  // _WIN32
 
 // The symlink tests should always work on UNIX systems
 #ifndef _WIN32
@@ -196,6 +207,278 @@ TEST_F(FilesystemTest, moreFileOps)
   EXPECT_FALSE(moveFile("test2.tmp", "__wrong_dir__/__wrong__.tmp",
         FSWO_SUPPRESS_WARNINGS));
   EXPECT_FALSE(exists("__wrong_dir__"));
+}
+
+/////////////////////////////////////////////////
+/// \brief Test that moveFile works when the source and destination are on
+/// different filesystems (e.g. different partitions), where a plain
+/// rename fails with a cross-device link error.
+/// See https://github.com/gazebosim/gz-common/issues/533
+TEST_F(FilesystemTest, moveFileAcrossFilesystems)
+{
+#ifdef _WIN32
+  GTEST_SKIP() << "Cross-filesystem test needs POSIX stat()";
+#else
+  // Find two existing directories that live on different devices.
+  const std::vector<std::string> candidates = {
+    "/tmp", "/dev/shm", "/var/tmp", cwd()};
+  std::string srcDir;
+  std::string dstDir;
+  for (const auto &dir : candidates)
+  {
+    struct stat st;
+    if (::stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+    {
+      continue;
+    }
+    if (srcDir.empty())
+    {
+      srcDir = dir;
+      continue;
+    }
+    struct stat srcSt;
+    if (::stat(srcDir.c_str(), &srcSt) != 0)
+    {
+      continue;
+    }
+    if (st.st_dev != srcSt.st_dev)
+    {
+      dstDir = dir;
+      break;
+    }
+  }
+  if (srcDir.empty() || dstDir.empty())
+  {
+    GTEST_SKIP() << "No two directories on different filesystems found";
+  }
+
+  // Unique names so parallel jobs or other users in shared directories
+  // like /tmp and /dev/shm cannot clash, and a scope guard so everything
+  // is cleaned up even if a check below fails.
+  const std::string unique = "gz_movefile_" + Uuid().String();
+  struct CleanupGuard
+  {
+    std::vector<std::string> paths;
+    ~CleanupGuard()
+    {
+      for (const auto &path : paths)
+      {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+      }
+    }
+  } cleanup;
+
+  const std::string srcFile = joinPaths(srcDir, unique + "_src.tmp");
+  const std::string dstFile = joinPaths(dstDir, unique + "_dst.tmp");
+  const std::string content = "moveFile cross-filesystem test content";
+  cleanup.paths = {srcFile, dstFile};
+
+  {
+    std::ofstream out(srcFile);
+    ASSERT_TRUE(out.is_open()) << srcFile;
+    out << content;
+  }
+  ASSERT_TRUE(exists(srcFile));
+
+  // An existing destination is overwritten, matching rename() semantics.
+  {
+    std::ofstream out(dstFile);
+    ASSERT_TRUE(out.is_open()) << dstFile;
+    out << "old destination content that should be replaced";
+  }
+  ASSERT_TRUE(exists(dstFile));
+
+  EXPECT_TRUE(moveFile(srcFile, dstFile));
+
+  EXPECT_FALSE(exists(srcFile));
+  ASSERT_TRUE(exists(dstFile));
+
+  {
+    std::ifstream in(dstFile);
+    ASSERT_TRUE(in.is_open()) << dstFile;
+    std::string movedContent((std::istreambuf_iterator<char>(in)),
+                             (std::istreambuf_iterator<char>()));
+    EXPECT_EQ(content, movedContent);
+  }
+
+  // A missing source is not a cross-device error and still fails without
+  // creating the destination.
+  const std::string missingSrc = joinPaths(srcDir, unique + "_missing.tmp");
+  const std::string missingDst = joinPaths(dstDir, unique + "_missing_dst.tmp");
+  cleanup.paths.push_back(missingSrc);
+  cleanup.paths.push_back(missingDst);
+  EXPECT_FALSE(moveFile(missingSrc, missingDst, FSWO_SUPPRESS_WARNINGS));
+  EXPECT_FALSE(exists(missingDst));
+
+  // Moving a symlink recreates the link instead of copying the target's
+  // contents, including for a broken symlink.
+  const std::string linkTarget = joinPaths(srcDir, unique + "_target.tmp");
+  const std::string srcLink = joinPaths(srcDir, unique + "_link.tmp");
+  const std::string dstLink = joinPaths(dstDir, unique + "_link_dst.tmp");
+  const std::string brokenTarget = joinPaths(srcDir, unique + "_no_target");
+  const std::string srcBrokenLink =
+      joinPaths(srcDir, unique + "_broken_link.tmp");
+  const std::string dstBrokenLink =
+      joinPaths(dstDir, unique + "_broken_link_dst.tmp");
+  cleanup.paths.insert(cleanup.paths.end(),
+      {linkTarget, srcLink, dstLink, srcBrokenLink, dstBrokenLink});
+
+  {
+    std::ofstream out(linkTarget);
+    ASSERT_TRUE(out.is_open()) << linkTarget;
+    out << content;
+  }
+  std::error_code linkEc;
+  fs::create_symlink(linkTarget, srcLink, linkEc);
+  ASSERT_FALSE(linkEc) << linkEc.message();
+  fs::create_symlink(brokenTarget, srcBrokenLink, linkEc);
+  ASSERT_FALSE(linkEc) << linkEc.message();
+
+  EXPECT_TRUE(moveFile(srcLink, dstLink));
+  EXPECT_FALSE(fs::is_symlink(fs::symlink_status(srcLink, linkEc)));
+  EXPECT_TRUE(fs::is_symlink(fs::symlink_status(dstLink, linkEc)));
+  EXPECT_EQ(fs::path(linkTarget), fs::read_symlink(dstLink, linkEc));
+  EXPECT_FALSE(linkEc) << linkEc.message();
+
+  EXPECT_TRUE(moveFile(srcBrokenLink, dstBrokenLink));
+  EXPECT_TRUE(fs::is_symlink(fs::symlink_status(dstBrokenLink, linkEc)));
+  EXPECT_EQ(fs::path(brokenTarget), fs::read_symlink(dstBrokenLink, linkEc));
+  EXPECT_FALSE(linkEc) << linkEc.message();
+
+  // If the source cannot be removed (e.g. read-only directory), the move
+  // fails without losing data: the source and the pre-existing
+  // destination both keep their original contents, and no temporary file
+  // is left next to the destination.
+  if (::geteuid() != 0)
+  {
+    const std::string roSrcDir = joinPaths(srcDir, unique + "_ro_dir");
+    const std::string roSrc = joinPaths(roSrcDir, "src.tmp");
+    const std::string roDst = joinPaths(dstDir, unique + "_ro_dst.tmp");
+    const std::string oldDstContent = "old destination, must survive";
+    cleanup.paths.push_back(roSrcDir);
+    cleanup.paths.push_back(roDst);
+    ASSERT_TRUE(createDirectory(roSrcDir));
+    {
+      std::ofstream out(roSrc);
+      ASSERT_TRUE(out.is_open()) << roSrc;
+      out << content;
+    }
+    {
+      std::ofstream out(roDst);
+      ASSERT_TRUE(out.is_open()) << roDst;
+      out << oldDstContent;
+    }
+    std::error_code permEc;
+    fs::permissions(roSrcDir,
+        fs::perms::owner_write | fs::perms::group_write |
+        fs::perms::others_write,
+        fs::perm_options::remove, permEc);
+    ASSERT_FALSE(permEc) << permEc.message();
+
+    // Snapshot any pre-existing temporary files so only a new leftover
+    // from this move is flagged below.
+    std::vector<std::string> tmpBefore;
+    for (const auto &entry : fs::directory_iterator(dstDir, permEc))
+    {
+      const std::string name = entry.path().filename().string();
+      if (name.rfind(".gz-tmp-", 0) == 0)
+      {
+        tmpBefore.push_back(name);
+      }
+    }
+
+    EXPECT_FALSE(moveFile(roSrc, roDst, FSWO_SUPPRESS_WARNINGS));
+
+    // Restore write permission so the cleanup guard can remove roSrcDir.
+    fs::permissions(roSrcDir, fs::perms::owner_write,
+        fs::perm_options::add, permEc);
+    EXPECT_FALSE(permEc) << permEc.message();
+
+    ASSERT_TRUE(exists(roSrc));
+    {
+      std::ifstream in(roSrc);
+      ASSERT_TRUE(in.is_open()) << roSrc;
+      std::string srcContent((std::istreambuf_iterator<char>(in)),
+                             (std::istreambuf_iterator<char>()));
+      EXPECT_EQ(content, srcContent);
+    }
+    ASSERT_TRUE(exists(roDst));
+    {
+      std::ifstream in(roDst);
+      ASSERT_TRUE(in.is_open()) << roDst;
+      std::string dstContent((std::istreambuf_iterator<char>(in)),
+                             (std::istreambuf_iterator<char>()));
+      EXPECT_EQ(oldDstContent, dstContent);
+    }
+    for (const auto &entry : fs::directory_iterator(dstDir, permEc))
+    {
+      const std::string name = entry.path().filename().string();
+      if (name.rfind(".gz-tmp-", 0) == 0)
+      {
+        EXPECT_NE(tmpBefore.end(),
+            std::find(tmpBefore.begin(), tmpBefore.end(), name))
+            << "temporary file left behind: " << entry.path();
+      }
+    }
+  }
+
+  // A destination that is an existing directory fails up front, before
+  // the source is removed: both keep their original contents.
+  const std::string dirDstSrc = joinPaths(srcDir, unique + "_dirdst_src.tmp");
+  const std::string dirDst = joinPaths(dstDir, unique + "_dirdst");
+  cleanup.paths.push_back(dirDstSrc);
+  cleanup.paths.push_back(dirDst);
+  {
+    std::ofstream out(dirDstSrc);
+    ASSERT_TRUE(out.is_open()) << dirDstSrc;
+    out << content;
+  }
+  ASSERT_TRUE(createDirectory(dirDst));
+  EXPECT_FALSE(moveFile(dirDstSrc, dirDst, FSWO_SUPPRESS_WARNINGS));
+  ASSERT_TRUE(exists(dirDstSrc));
+  {
+    std::ifstream in(dirDstSrc);
+    ASSERT_TRUE(in.is_open()) << dirDstSrc;
+    std::string srcContent((std::istreambuf_iterator<char>(in)),
+                           (std::istreambuf_iterator<char>()));
+    EXPECT_EQ(content, srcContent);
+  }
+  EXPECT_TRUE(isDirectory(dirDst));
+
+  // A destination name near NAME_MAX still moves: the temporary name
+  // used for the copy does not grow with the destination name.
+  const std::string longSrc = joinPaths(srcDir, unique + "_long_src.tmp");
+  const std::string longDst = joinPaths(dstDir,
+      unique + "_" + std::string(180, 'a') + ".tmp");
+  cleanup.paths.push_back(longSrc);
+  cleanup.paths.push_back(longDst);
+  {
+    std::ofstream out(longSrc);
+    ASSERT_TRUE(out.is_open()) << longSrc;
+    out << content;
+  }
+  EXPECT_TRUE(moveFile(longSrc, longDst));
+  EXPECT_FALSE(exists(longSrc));
+  ASSERT_TRUE(exists(longDst));
+  {
+    std::ifstream in(longDst);
+    ASSERT_TRUE(in.is_open()) << longDst;
+    std::string movedContent((std::istreambuf_iterator<char>(in)),
+                             (std::istreambuf_iterator<char>()));
+    EXPECT_EQ(content, movedContent);
+  }
+
+  // Directories are not moved across filesystems by the fallback.
+  const std::string srcSubDir = joinPaths(srcDir, unique + "_dir");
+  const std::string dstSubDir = joinPaths(dstDir, unique + "_dir_dst");
+  cleanup.paths.push_back(srcSubDir);
+  cleanup.paths.push_back(dstSubDir);
+  ASSERT_TRUE(createDirectory(srcSubDir));
+  EXPECT_FALSE(moveFile(srcSubDir, dstSubDir, FSWO_SUPPRESS_WARNINGS));
+  EXPECT_TRUE(isDirectory(srcSubDir));
+  EXPECT_FALSE(exists(dstSubDir));
+#endif  // _WIN32
 }
 
 /////////////////////////////////////////////////

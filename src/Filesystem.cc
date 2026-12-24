@@ -275,7 +275,168 @@ bool common::moveFile(
 {
   std::error_code ec;
   fs::rename(_existingFilename, _newFilename, ec);
-  return fsWarn("moveFile", ec, _warningOp);
+  if (!ec)
+  {
+    return true;
+  }
+
+  // std::filesystem::rename() fails with a cross-device link error when
+  // the source and destination are on different filesystems (e.g. different
+  // partitions). Fall back to copying the file and removing the original,
+  // but only for that error: any other failure (missing source, invalid
+  // destination, ...) keeps the original behavior.
+  if (ec != std::errc::cross_device_link)
+  {
+    return fsWarn("moveFile", ec, _warningOp);
+  }
+
+  // Only regular files and symlinks can be recreated by copying. Anything
+  // else (directories, fifos, ...) keeps the original cross-device error
+  // instead of a confusing copy_file failure.
+  std::error_code statusEc;
+  const auto srcStatus = fs::symlink_status(_existingFilename, statusEc);
+  if (statusEc || (!fs::is_regular_file(srcStatus) &&
+                   !fs::is_symlink(srcStatus)))
+  {
+    return fsWarn("moveFile", ec, _warningOp);
+  }
+
+  const fs::path dstPath(_newFilename);
+  if (dstPath.filename().empty())
+  {
+    return fsWarn("moveFile", ec, _warningOp);
+  }
+  fs::path dstDir = dstPath.parent_path();
+  if (dstDir.empty())
+  {
+    dstDir = ".";
+  }
+
+  // Check the destination up front, before the source is removed below:
+  // renaming the temporary copy onto an existing directory would fail
+  // after the source is already gone. The parent must be an existing
+  // directory; that it is writable is proven by creating the temporary
+  // copy in it, which also happens before the source is touched.
+  std::error_code dstEc;
+  const auto dstStatus = fs::symlink_status(dstPath, dstEc);
+  if (!dstEc && fs::is_directory(dstStatus))
+  {
+    return fsWarn("moveFile",
+        std::make_error_code(std::errc::is_a_directory), _warningOp);
+  }
+  std::error_code dstDirEc;
+  const auto dstDirStatus = fs::status(dstDir, dstDirEc);
+  if (dstDirEc || !fs::is_directory(dstDirStatus))
+  {
+    return fsWarn("moveFile", dstDirEc ? dstDirEc :
+        std::make_error_code(std::errc::not_a_directory), _warningOp);
+  }
+
+  // Copy to a unique temporary file next to the destination first, then
+  // rename it into place. The destination is only replaced once the copy
+  // has fully succeeded, so a failed copy neither truncates an existing
+  // destination nor leaves a partial file behind. The temporary name is
+  // short and fixed-length so a valid destination name near NAME_MAX
+  // does not make the temporary name exceed it.
+  fs::path tmpPath;
+  for (int attempt = 0; attempt < 10; ++attempt)
+  {
+    tmpPath = dstDir / (".gz-tmp-" + common::Uuid().String());
+    std::error_code tmpStatusEc;
+    const auto tmpStatus = fs::symlink_status(tmpPath, tmpStatusEc);
+    // Don't rely on the error code to mean "doesn't exist": some standard
+    // libraries report file_type::not_found without setting it.
+    if (!fs::exists(tmpStatus))
+    {
+      break;
+    }
+    tmpPath.clear();
+  }
+  if (tmpPath.empty())
+  {
+    return fsWarn("moveFile", ec, _warningOp);
+  }
+
+  // Copy a regular file, or recreate a symlink (including a broken one)
+  // instead of copying its target's contents, so moving a symlink keeps
+  // it a symlink.
+  const auto copyOrLink = [&srcStatus](const fs::path &_from,
+                                       const fs::path &_to,
+                                       std::error_code &_ec)
+  {
+    if (fs::is_symlink(srcStatus))
+    {
+      const auto target = fs::read_symlink(_from, _ec);
+      if (!_ec)
+      {
+        if (fs::is_directory(_from))
+        {
+          fs::create_directory_symlink(target, _to, _ec);
+        }
+        else
+        {
+          fs::create_symlink(target, _to, _ec);
+        }
+      }
+    }
+    else
+    {
+      fs::copy_file(_from, _to, fs::copy_options::none, _ec);
+    }
+  };
+
+  std::error_code copyEc;
+  copyOrLink(_existingFilename, tmpPath, copyEc);
+  if (copyEc)
+  {
+    std::error_code cleanupEc;
+    fs::remove(tmpPath, cleanupEc);
+    return fsWarn("moveFile", copyEc, _warningOp);
+  }
+
+  // Remove the source before renaming the copy into place. If removal
+  // fails (e.g. read-only mount), the destination has not been touched
+  // yet, so deleting the temporary copy loses nothing: the source and any
+  // existing destination both keep their original contents.
+  std::error_code removeEc;
+  if (!fs::remove(_existingFilename, removeEc) && removeEc)
+  {
+    std::error_code cleanupEc;
+    fs::remove(tmpPath, cleanupEc);
+    return fsWarn("moveFile", removeEc, _warningOp);
+  }
+  // remove() returning false with no error means the source was already
+  // gone (e.g. removed by another process); the temporary copy is then
+  // the only one left, so keep going and put it in place.
+
+  // Same filesystem as the destination, so this rename replaces any
+  // existing destination atomically.
+  std::error_code renameEc;
+  fs::rename(tmpPath, dstPath, renameEc);
+  if (renameEc)
+  {
+    // The source is already gone, so the temporary copy is the only one
+    // left: try to put it back where the source was rather than deleting
+    // it. If even that fails, leave the temporary file in place instead
+    // of losing the data.
+    std::error_code restoreEc;
+    copyOrLink(tmpPath, _existingFilename, restoreEc);
+    if (!restoreEc)
+    {
+      std::error_code cleanupEc;
+      fs::remove(tmpPath, cleanupEc);
+    }
+    else if (FSWO_LOG_WARNINGS == _warningOp)
+    {
+      // The temporary copy is now the only one left; tell the user
+      // where it is so the data can be recovered by hand.
+      gzwarn << "Failed common::moveFile: could not restore ["
+        << _existingFilename << "], the file is left at ["
+        << tmpPath.string() << "]\n";
+    }
+    return fsWarn("moveFile", renameEc, _warningOp);
+  }
+  return true;
 }
 
 /////////////////////////////////////////////////
