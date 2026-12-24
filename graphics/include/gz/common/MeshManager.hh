@@ -46,7 +46,7 @@ namespace gz
 
     /// \class MeshManager MeshManager.hh gz/common/MeshManager.hh
     /// \brief Maintains and manages all meshes. Supported mesh formats are
-    /// STL (STLA, STLB), COLLADA, OBJ, GLTF (GLB) and FBX. By default,
+    /// STL (STLA, STLB), COLLADA, OBJ, GLTF (GLB), PLY and FBX. By default PLY,
     /// COLLADA, GLTF and FBX are loaded using AssimpLoader. Set
     /// GZ_MESH_FORCE_ASSIMP=true to use AssimpLoader for all supported
     /// formats, or GZ_COLLADA_FORCE_ASSIMP=false to use ColladaLoader for

@@ -130,6 +130,7 @@ MeshManager::MeshManager()
   this->dataPtr->fileExtensions.insert("gltf");
   this->dataPtr->fileExtensions.insert("glb");
   this->dataPtr->fileExtensions.insert("fbx");
+  this->dataPtr->fileExtensions.insert("ply");
 }
 
 //////////////////////////////////////////////////
@@ -185,7 +186,7 @@ const Mesh *MeshManager::Load(const std::string &_filename)
       }
       else if (extension == "obj")
         loader = &this->dataPtr->objLoader;
-      else if (extension == "gltf" || extension == "glb" || extension == "fbx")
+      else if (this->dataPtr->fileExtensions.count(extension) > 0)
         loader = &this->dataPtr->assimpLoader;
       else
       {
