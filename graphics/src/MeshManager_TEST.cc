@@ -2015,7 +2015,9 @@ void VerifySharedOffsetMesh(const common::Mesh *_mesh, bool _expectTexCoords)
   EXPECT_GT(_mesh->VertexCount(), 0u);
   EXPECT_EQ(_mesh->VertexCount(), _mesh->NormalCount());
   if (_expectTexCoords)
+  {
     EXPECT_EQ(_mesh->VertexCount(), _mesh->TexCoordCount());
+  }
 
   auto subMesh = _mesh->SubMeshByIndex(0u).lock();
   ASSERT_NE(nullptr, subMesh);
@@ -2031,14 +2033,18 @@ void VerifySharedOffsetMesh(const common::Mesh *_mesh, bool _expectTexCoords)
     {
       EXPECT_EQ(gz::math::Vector3d(0, 0, 1), subMesh->Normal(i));
       if (_expectTexCoords)
+      {
         EXPECT_EQ(gz::math::Vector2d(0, 0), subMesh->TexCoord(i));
+      }
       foundYVertex = true;
     }
     else if (v == gz::math::Vector3d(0, 0, 1))
     {
       EXPECT_EQ(gz::math::Vector3d(0, 1, 0), subMesh->Normal(i));
       if (_expectTexCoords)
+      {
         EXPECT_EQ(gz::math::Vector2d(1, 0), subMesh->TexCoord(i));
+      }
       foundZVertex = true;
     }
   }
