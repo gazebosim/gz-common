@@ -2149,8 +2149,10 @@ TEST_P(MeshManagerLoad, LoadOffsetGapPolylist)
   const std::string daePath = WriteTempCollada(tempDir->Path(),
       "offset_gap_polylist.dae",
       "<polylist count=\"2\">"
-      "<input offset=\"0\" semantic=\"VERTEX\" source=\"#meshId0-vertices\"/>"
-      "<input offset=\"2\" semantic=\"NORMAL\" source=\"#meshId0-normals\"/>"
+      "<input offset=\" 0 \" semantic=\"VERTEX\""
+      " source=\"#meshId0-vertices\"/>"
+      "<input offset=\"\t2\n\" semantic=\"NORMAL\""
+      " source=\"#meshId0-normals\"/>"
       "<vcount>3 3</vcount>"
       "<p>0 99 0 1 99 1 2 99 2 3 99 3 4 99 4 5 99 5</p>"
       "</polylist>");
@@ -2236,6 +2238,38 @@ TEST_F(MeshManager, ColladaInvalidInputOffsetsAndStride)
       " source=\"#meshId0-vertices\"/>"
       "<p>0 1 2</p></triangles>",
       "Triangles input has invalid offset attribute[99999999999]"
+    },
+    {
+      "uintmax_offset_triangles.dae",
+      "<triangles count=\"1\">"
+      "<input offset=\"4294967295\" semantic=\"VERTEX\""
+      " source=\"#meshId0-vertices\"/>"
+      "<p>0 1 2</p></triangles>",
+      "Triangles input has invalid offset attribute[4294967295]"
+    },
+    {
+      "hex_offset_polylist.dae",
+      "<polylist count=\"1\">"
+      "<input offset=\"0x1\" semantic=\"VERTEX\""
+      " source=\"#meshId0-vertices\"/>"
+      "<vcount>3</vcount><p>0 1 2</p></polylist>",
+      "Polylist input has invalid offset attribute[0x1]"
+    },
+    {
+      "plus_offset_polylist.dae",
+      "<polylist count=\"1\">"
+      "<input offset=\"+1\" semantic=\"VERTEX\""
+      " source=\"#meshId0-vertices\"/>"
+      "<vcount>3</vcount><p>0 1 2</p></polylist>",
+      "Polylist input has invalid offset attribute[+1]"
+    },
+    {
+      "blank_offset_triangles.dae",
+      "<triangles count=\"1\">"
+      "<input offset=\"   \" semantic=\"VERTEX\""
+      " source=\"#meshId0-vertices\"/>"
+      "<p>0 1 2</p></triangles>",
+      "Triangles input has invalid offset attribute[   ]"
     },
     {
       "no_inputs_polylist.dae",
