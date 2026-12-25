@@ -17,12 +17,19 @@
 
 #include <gtest/gtest.h>
 
+#include <fstream>
+#include <memory>
+#include <string>
+
+#include "gz/common/ColladaLoader.hh"
+#include "gz/common/Console.hh"
 #include "gz/common/Material.hh"
 #include "gz/common/Mesh.hh"
 #include "gz/common/Skeleton.hh"
 #include "gz/common/SkeletonAnimation.hh"
 #include "gz/common/SubMesh.hh"
 #include "gz/common/MeshManager.hh"
+#include "gz/common/Util.hh"
 
 #include "gz/common/testing/AutoLogFixture.hh"
 #include "gz/common/testing/TestPaths.hh"
@@ -1996,22 +2003,21 @@ TEST_P(MeshManagerLoad, LoadMissingVisualScene)
   }
 }
 
-/////////////////////////////////////////////////
-// Multiple <input> elements sharing the same offset (e.g. VERTEX and NORMAL
-// both at offset="0", as exported by Assimp 4+) must be read with the unique
-// offset stride rather than the sum of input counts.
-TEST_P(MeshManagerLoad, LoadSharedOffsetPolylist)
+namespace
 {
-  auto *mgr = common::MeshManager::Instance();
-  const common::Mesh *mesh = mgr->Load(
-      common::testing::TestFile("data", "shared_offset_polylist.dae"));
-  ASSERT_NE(nullptr, mesh);
-  ASSERT_EQ(1u, mesh->SubMeshCount());
-  EXPECT_EQ(6u, mesh->IndexCount());
-  EXPECT_GT(mesh->VertexCount(), 0u);
-  EXPECT_EQ(mesh->VertexCount(), mesh->NormalCount());
+/// \brief Assert the expected positions, normals, and optional UVs produced
+/// by the shared-offset and offset-gap COLLADA test fixtures.
+void VerifySharedOffsetMesh(const common::Mesh *_mesh, bool _expectTexCoords)
+{
+  ASSERT_NE(nullptr, _mesh);
+  ASSERT_EQ(1u, _mesh->SubMeshCount());
+  EXPECT_EQ(6u, _mesh->IndexCount());
+  EXPECT_GT(_mesh->VertexCount(), 0u);
+  EXPECT_EQ(_mesh->VertexCount(), _mesh->NormalCount());
+  if (_expectTexCoords)
+    EXPECT_EQ(_mesh->VertexCount(), _mesh->TexCoordCount());
 
-  auto subMesh = mesh->SubMeshByIndex(0u).lock();
+  auto subMesh = _mesh->SubMeshByIndex(0u).lock();
   ASSERT_NE(nullptr, subMesh);
   EXPECT_EQ(gz::math::Vector3d(0, 0, 0), subMesh->Min());
   EXPECT_EQ(gz::math::Vector3d(1, 1, 1), subMesh->Max());
@@ -2024,16 +2030,94 @@ TEST_P(MeshManagerLoad, LoadSharedOffsetPolylist)
     if (v == gz::math::Vector3d(0, 1, 0))
     {
       EXPECT_EQ(gz::math::Vector3d(0, 0, 1), subMesh->Normal(i));
+      if (_expectTexCoords)
+        EXPECT_EQ(gz::math::Vector2d(0, 0), subMesh->TexCoord(i));
       foundYVertex = true;
     }
     else if (v == gz::math::Vector3d(0, 0, 1))
     {
       EXPECT_EQ(gz::math::Vector3d(0, 1, 0), subMesh->Normal(i));
+      if (_expectTexCoords)
+        EXPECT_EQ(gz::math::Vector2d(1, 0), subMesh->TexCoord(i));
       foundZVertex = true;
     }
   }
   EXPECT_TRUE(foundYVertex);
   EXPECT_TRUE(foundZVertex);
+}
+
+/// \brief Write a minimal COLLADA 1.4.1 file wrapping a primitive element.
+std::string WriteTempCollada(const std::string &_dir,
+    const std::string &_filename, const std::string &_primitiveXml)
+{
+  const std::string path = common::joinPaths(_dir, _filename);
+  std::ofstream out(path);
+  out << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+      << "<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\""
+      << " version=\"1.4.1\">\n"
+      << "  <asset><up_axis>Z_UP</up_axis></asset>\n"
+      << "  <library_geometries>\n"
+      << "    <geometry id=\"meshId0\" name=\"meshId0\">\n"
+      << "      <mesh>\n"
+      << "        <source id=\"meshId0-positions\">\n"
+      << "          <float_array id=\"meshId0-positions-array\""
+      << " count=\"18\">0 0 0 1 0 0 0 1 0 0 0 0 0 0 1 1 0 0"
+      << "</float_array>\n"
+      << "          <technique_common>\n"
+      << "            <accessor source=\"#meshId0-positions-array\""
+      << " count=\"6\" stride=\"3\">\n"
+      << "              <param name=\"X\" type=\"float\"/>\n"
+      << "              <param name=\"Y\" type=\"float\"/>\n"
+      << "              <param name=\"Z\" type=\"float\"/>\n"
+      << "            </accessor>\n"
+      << "          </technique_common>\n"
+      << "        </source>\n"
+      << "        <source id=\"meshId0-normals\">\n"
+      << "          <float_array id=\"meshId0-normals-array\""
+      << " count=\"18\">0 0 1 0 0 1 0 0 1 0 1 0 0 1 0 0 1 0"
+      << "</float_array>\n"
+      << "          <technique_common>\n"
+      << "            <accessor source=\"#meshId0-normals-array\""
+      << " count=\"6\" stride=\"3\">\n"
+      << "              <param name=\"X\" type=\"float\"/>\n"
+      << "              <param name=\"Y\" type=\"float\"/>\n"
+      << "              <param name=\"Z\" type=\"float\"/>\n"
+      << "            </accessor>\n"
+      << "          </technique_common>\n"
+      << "        </source>\n"
+      << "        <vertices id=\"meshId0-vertices\">\n"
+      << "          <input semantic=\"POSITION\""
+      << " source=\"#meshId0-positions\"/>\n"
+      << "        </vertices>\n"
+      << "        " << _primitiveXml << "\n"
+      << "      </mesh>\n"
+      << "    </geometry>\n"
+      << "  </library_geometries>\n"
+      << "  <library_visual_scenes>\n"
+      << "    <visual_scene id=\"Scene\" name=\"Scene\">\n"
+      << "      <node id=\"meshId0-node\" name=\"meshId0-node\""
+      << " type=\"NODE\">\n"
+      << "        <instance_geometry url=\"#meshId0\"/>\n"
+      << "      </node>\n"
+      << "    </visual_scene>\n"
+      << "  </library_visual_scenes>\n"
+      << "  <scene><instance_visual_scene url=\"#Scene\"/></scene>\n"
+      << "</COLLADA>\n";
+  out.close();
+  return path;
+}
+}  // namespace
+
+/////////////////////////////////////////////////
+// Multiple <input> elements sharing the same offset (e.g. VERTEX and NORMAL
+// both at offset="0", as exported by Assimp 4+) must be read with the unique
+// offset stride rather than the sum of input counts.
+TEST_P(MeshManagerLoad, LoadSharedOffsetPolylist)
+{
+  auto *mgr = common::MeshManager::Instance();
+  const common::Mesh *mesh = mgr->Load(
+      common::testing::TestFile("data", "shared_offset_polylist.dae"));
+  VerifySharedOffsetMesh(mesh, false);
 }
 
 /////////////////////////////////////////////////
@@ -2044,36 +2128,151 @@ TEST_P(MeshManagerLoad, LoadSharedOffsetTriangles)
   auto *mgr = common::MeshManager::Instance();
   const common::Mesh *mesh = mgr->Load(
       common::testing::TestFile("data", "shared_offset_triangles.dae"));
-  ASSERT_NE(nullptr, mesh);
-  ASSERT_EQ(1u, mesh->SubMeshCount());
-  EXPECT_EQ(6u, mesh->IndexCount());
-  EXPECT_GT(mesh->VertexCount(), 0u);
-  EXPECT_EQ(mesh->VertexCount(), mesh->NormalCount());
-  EXPECT_EQ(mesh->VertexCount(), mesh->TexCoordCount());
+  VerifySharedOffsetMesh(mesh, true);
+}
 
-  auto subMesh = mesh->SubMeshByIndex(0u).lock();
-  ASSERT_NE(nullptr, subMesh);
-  EXPECT_EQ(gz::math::Vector3d(0, 0, 0), subMesh->Min());
-  EXPECT_EQ(gz::math::Vector3d(1, 1, 1), subMesh->Max());
+/////////////////////////////////////////////////
+// <input> offsets with a gap (VERTEX at offset="0" and NORMAL at offset="2")
+// must use stride max_offset + 1 = 3 and skip the unused slot at offset 1.
+TEST_P(MeshManagerLoad, LoadOffsetGapPolylist)
+{
+  auto tempDir = common::testing::MakeTestTempDirectory();
+  ASSERT_NE(nullptr, tempDir);
+  ASSERT_TRUE(tempDir->Valid());
 
-  bool foundYVertex = false;
-  bool foundZVertex = false;
-  for (unsigned int i = 0; i < subMesh->VertexCount(); ++i)
+  const std::string daePath = WriteTempCollada(tempDir->Path(),
+      "offset_gap_polylist.dae",
+      "<polylist count=\"2\">"
+      "<input offset=\"0\" semantic=\"VERTEX\" source=\"#meshId0-vertices\"/>"
+      "<input offset=\"2\" semantic=\"NORMAL\" source=\"#meshId0-normals\"/>"
+      "<vcount>3 3</vcount>"
+      "<p>0 99 0 1 99 1 2 99 2 3 99 3 4 99 4 5 99 5</p>"
+      "</polylist>");
+
+  auto *mgr = common::MeshManager::Instance();
+  const common::Mesh *mesh = mgr->Load(daePath);
+  VerifySharedOffsetMesh(mesh, false);
+}
+
+/////////////////////////////////////////////////
+// Malformed <input> offset attributes, missing <input> elements, and strides
+// larger than <p> must be rejected cleanly with an error log.
+TEST_F(MeshManager, ColladaInvalidInputOffsetsAndStride)
+{
+  auto tempDir = common::testing::MakeTestTempDirectory();
+  ASSERT_NE(nullptr, tempDir);
+  ASSERT_TRUE(tempDir->Valid());
+
+  struct ErrorCase
   {
-    const auto &v = subMesh->Vertex(i);
-    if (v == gz::math::Vector3d(0, 1, 0))
+    const char *filename;
+    const char *primitiveXml;
+    const char *expectedLog;
+  };
+
+  const ErrorCase kCases[] = {
     {
-      EXPECT_EQ(gz::math::Vector3d(0, 0, 1), subMesh->Normal(i));
-      EXPECT_EQ(gz::math::Vector2d(0, 0), subMesh->TexCoord(i));
-      foundYVertex = true;
-    }
-    else if (v == gz::math::Vector3d(0, 0, 1))
+      "missing_offset_polylist.dae",
+      "<polylist count=\"1\">"
+      "<input semantic=\"VERTEX\" source=\"#meshId0-vertices\"/>"
+      "<vcount>3</vcount><p>0 1 2</p></polylist>",
+      "Polylist input has missing offset attribute"
+    },
     {
-      EXPECT_EQ(gz::math::Vector3d(0, 1, 0), subMesh->Normal(i));
-      EXPECT_EQ(gz::math::Vector2d(1, 0), subMesh->TexCoord(i));
-      foundZVertex = true;
-    }
+      "missing_offset_triangles.dae",
+      "<triangles count=\"1\">"
+      "<input semantic=\"VERTEX\" source=\"#meshId0-vertices\"/>"
+      "<p>0 1 2</p></triangles>",
+      "Triangles input has missing offset attribute"
+    },
+    {
+      "neg_offset_polylist.dae",
+      "<polylist count=\"1\">"
+      "<input offset=\"-1\" semantic=\"VERTEX\" source=\"#meshId0-vertices\"/>"
+      "<vcount>3</vcount><p>0 1 2</p></polylist>",
+      "Polylist input has invalid offset attribute[-1]"
+    },
+    {
+      "neg_offset_triangles.dae",
+      "<triangles count=\"1\">"
+      "<input offset=\"-1\" semantic=\"VERTEX\" source=\"#meshId0-vertices\"/>"
+      "<p>0 1 2</p></triangles>",
+      "Triangles input has invalid offset attribute[-1]"
+    },
+    {
+      "alpha_offset_polylist.dae",
+      "<polylist count=\"1\">"
+      "<input offset=\"abc\" semantic=\"VERTEX\""
+      " source=\"#meshId0-vertices\"/>"
+      "<vcount>3</vcount><p>0 1 2</p></polylist>",
+      "Polylist input has invalid offset attribute[abc]"
+    },
+    {
+      "trailing_offset_triangles.dae",
+      "<triangles count=\"1\">"
+      "<input offset=\"1abc\" semantic=\"VERTEX\""
+      " source=\"#meshId0-vertices\"/>"
+      "<p>0 1 2</p></triangles>",
+      "Triangles input has invalid offset attribute[1abc]"
+    },
+    {
+      "float_offset_polylist.dae",
+      "<polylist count=\"1\">"
+      "<input offset=\"1.7\" semantic=\"VERTEX\""
+      " source=\"#meshId0-vertices\"/>"
+      "<vcount>3</vcount><p>0 1 2</p></polylist>",
+      "Polylist input has invalid offset attribute[1.7]"
+    },
+    {
+      "overflow_offset_triangles.dae",
+      "<triangles count=\"1\">"
+      "<input offset=\"99999999999\" semantic=\"VERTEX\""
+      " source=\"#meshId0-vertices\"/>"
+      "<p>0 1 2</p></triangles>",
+      "Triangles input has invalid offset attribute[99999999999]"
+    },
+    {
+      "no_inputs_polylist.dae",
+      "<polylist count=\"1\"><vcount>3</vcount><p>0 1 2</p></polylist>",
+      "Polylist has no valid input offsets"
+    },
+    {
+      "no_inputs_triangles.dae",
+      "<triangles count=\"1\"><p>0 1 2</p></triangles>",
+      "Triangles has no valid input offsets"
+    },
+    {
+      "stride_too_large_polylist.dae",
+      "<polylist count=\"1\">"
+      "<input offset=\"10\" semantic=\"VERTEX\" source=\"#meshId0-vertices\"/>"
+      "<vcount>3</vcount><p>0 1 2</p></polylist>",
+      "Polylist input stride[11] exceeds <p> index count[3]"
+    },
+    {
+      "stride_too_large_triangles.dae",
+      "<triangles count=\"1\">"
+      "<input offset=\"10\" semantic=\"VERTEX\" source=\"#meshId0-vertices\"/>"
+      "<p>0 1 2</p></triangles>",
+      "Triangles input stride[11] exceeds <p> index count[3]"
+    },
+  };
+
+  common::ColladaLoader loader;
+  for (const auto &tc : kCases)
+  {
+    const std::string daePath = WriteTempCollada(
+        tempDir->Path(), tc.filename, tc.primitiveXml);
+    std::unique_ptr<common::Mesh> mesh(loader.Load(daePath));
+    ASSERT_NE(nullptr, mesh) << tc.filename;
+    EXPECT_EQ(0u, mesh->SubMeshCount()) << tc.filename;
+    EXPECT_EQ(0u, mesh->VertexCount()) << tc.filename;
+    EXPECT_EQ(0u, mesh->IndexCount()) << tc.filename;
+#ifndef _WIN32
+    common::Console::Root().RawLogger().flush();
+    const std::string expected = std::string(tc.expectedLog) +
+        " in Collada file[" + daePath + "]";
+    EXPECT_NE(this->LogContent().find(expected), std::string::npos)
+        << tc.filename << " expected log substring: " << expected;
+#endif
   }
-  EXPECT_TRUE(foundYVertex);
-  EXPECT_TRUE(foundZVertex);
 }
