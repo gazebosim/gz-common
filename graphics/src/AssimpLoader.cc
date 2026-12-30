@@ -22,6 +22,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "gz/common/graphics/Types.hh"
@@ -62,12 +63,27 @@ class AssimpLoader::Implementation
   /// \brief the Assimp importer used to parse meshes
   public: Assimp::Importer importer;
 
-  /// \brief Cache for images loaded from memory (e.g. embedded)
-  public: mutable std::unordered_map<std::string, ImagePtr> imageCache;
+  /// \brief Keep either the full image or just its occlusion channel.
+  public: struct CachedImage
+  {
+    ImagePtr data;
+    bool occlusionOnly = false;
+  };
+  public: mutable std::unordered_map<std::string, CachedImage> imageCache;
 
   /// \brief Cache for split metallic roughness maps
   public: mutable std::unordered_map<std::string,
           std::pair<ImagePtr, ImagePtr>> splitMapCache;
+
+  /// \brief Texture uses and shared UV0 maps for one glTF import.
+  /// Mixed-use red channels are owned by the materials after Load returns.
+  public: struct TextureUse
+  {
+    ImagePtr red;
+    bool metallicRoughness = false;
+    bool needsFullImage = false;
+  };
+  public: using TextureUses = std::unordered_map<std::string, TextureUse>;
 
   /// \brief Path of the mesh being loaded, used to qualify embedded textures
   public: std::string currentMeshPath;
@@ -86,10 +102,15 @@ class AssimpLoader::Implementation
   /// \param[in] _scene the assimp scene
   /// \param[in] _matIdx index of the material in the scene
   /// \param[in] _path path where the mesh is located
+  /// \param[in,out] _uses Shared texture uses, null outside embedded glTF.
   /// \return pointer to the converted common::Material
   public: MaterialPtr CreateMaterial(const aiScene *_scene,
-                                     unsigned _matIdx,
-                                     const std::string &_path) const;
+      unsigned _matIdx, const std::string &_path, TextureUses *_uses) const;
+
+  /// \brief Identify embedded images that must stay available in full color.
+  /// \param[in] _scene Imported Assimp scene.
+  /// \return Texture uses by embedded path.
+  public: static TextureUses CollectTextureUses(const aiScene *_scene);
 
   /// \brief Check if Assimp material was default created by assimp
   /// \param[in] _assimpMat the assimp material
@@ -590,8 +611,69 @@ void AssimpLoader::Implementation::RecursiveSkeletonCreate(const aiNode* _node,
 }
 
 //////////////////////////////////////////////////
+/// \brief Extract the 8-bit occlusion channel from a decoded texture.
+static ImagePtr ExtractOcclusion(const Image &_image)
+{
+  const auto data = _image.ChannelData(Image::Channel::RED);
+  if (data.empty())
+  {
+    gzerr << "Unable to extract channel data for lightmap\n";
+    return nullptr;
+  }
+
+  auto result = std::make_shared<Image>();
+  result->SetFromData(data.data(), _image.Width(), _image.Height(),
+      Image::L_INT8);
+  return result;
+}
+
+//////////////////////////////////////////////////
+AssimpLoader::Implementation::TextureUses
+AssimpLoader::Implementation::CollectTextureUses(const aiScene *_scene)
+{
+  // Assimp exposes a packed texture under different types across versions.
+  // Use the same slot as CreateMaterial and ignore its two channel aliases.
+  TextureUses uses;
+  const aiString fileKey(_AI_MATKEY_TEXTURE_BASE);
+  constexpr auto packed = std::pair{
+      AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_METALLICROUGHNESS_TEXTURE};
+  for (unsigned int i = 0; i < _scene->mNumMaterials; ++i)
+  {
+    const auto *mat = _scene->mMaterials[i];
+    for (unsigned int j = 0; j < mat->mNumProperties; ++j)
+    {
+      const auto &prop = *mat->mProperties[j];
+      if (prop.mKey != fileKey || prop.mIndex != 0)
+        continue;
+      const auto type = static_cast<aiTextureType>(prop.mSemantic);
+      if ((type == aiTextureType_METALNESS ||
+          type == aiTextureType_DIFFUSE_ROUGHNESS) &&
+          mat->GetTextureCount(packed.first) > 0)
+        continue;
+
+      aiString path;
+      unsigned int uv = 0;
+      auto *uvSet = type == aiTextureType_LIGHTMAP ? &uv : nullptr;
+      if (mat->GetTexture(type, 0, &path, nullptr, uvSet) != AI_SUCCESS ||
+          !_scene->GetEmbeddedTexture(path.C_Str()))
+        continue;
+
+      // An image used as a UV0 lightmap may also supply a color texture
+      // or a UV1 lightmap on a different material.
+      auto &use = uses[ToString(path)];
+      if (type == packed.first)
+        use.metallicRoughness = true;
+      else if (type != aiTextureType_LIGHTMAP || uv != 0)
+        use.needsFullImage = true;
+    }
+  }
+  return uses;
+}
+
+//////////////////////////////////////////////////
 MaterialPtr AssimpLoader::Implementation::CreateMaterial(
-    const aiScene *_scene, unsigned _matIdx, const std::string &_path) const
+    const aiScene *_scene, unsigned _matIdx, const std::string &_path,
+    TextureUses *_uses) const
 {
   MaterialPtr mat = std::make_shared<Material>();
   aiColor4D color;
@@ -681,6 +763,15 @@ MaterialPtr AssimpLoader::Implementation::CreateMaterial(
       }
     }
   }
+
+  // Check whether this material needs the same image for its lightmap.
+  aiString lightmapPath;
+  unsigned int uvIdx = 0;
+  const bool hasLightmap = assimpMat->GetTexture(aiTextureType_LIGHTMAP,
+      0, &lightmapPath, nullptr, &uvIdx) == AI_SUCCESS;
+  const bool embeddedLightmap = _uses && hasLightmap &&
+      _scene->GetEmbeddedTexture(lightmapPath.C_Str());
+
   // Edge case for GLTF, Metal and Rough texture are embedded in a
   // MetallicRoughness texture with metalness in B and roughness in G
   // Open, preprocess and split into metal and roughness map
@@ -702,13 +793,12 @@ MaterialPtr AssimpLoader::Implementation::CreateMaterial(
     }
     else
     {
-      // There is no need to cache this image (last argument to LoadTexture) and
-      // use up more memory because we will be caching the split images. We will
-      // not be trying to load the image again because the if condition above
-      // would have found a cache hit based on the texture key.
+      // Reuse this decode for the lightmap below. Leave unrelated
+      // sources uncached once their two channels have been split.
+      const bool shared = embeddedLightmap && texturePath == lightmapPath;
       auto [texName, texData] = this->LoadTexture(
           _scene, texturePath,
-          this->GenerateTextureName(textureKey, "MetallicRoughness"), false);
+          this->GenerateTextureName(textureKey, "MetallicRoughness"), shared);
 
       if (texData == nullptr)
       {
@@ -762,51 +852,44 @@ MaterialPtr AssimpLoader::Implementation::CreateMaterial(
     }
   }
 
-  // The lightmap / ambient occlusion texture may be the same texture as the
-  // metallicRoughness texture but it can also be a separate texture using a
-  // different uv index. In the former case, we expect the occlusion
-  // data to be packed in the R channel of the metallicRoughness texture,
-  // so load the occlusion data in the same ways as we do in the
-  // SplitMetallicRoughnessMap function.
-  // In the latter case (separate texture), no extra processing is
-  // required.
-  unsigned int uvIdx = 0;
-  ret = assimpMat->GetTexture(
-      aiTextureType_LIGHTMAP, 0, &texturePath, NULL, &uvIdx);
-  if (ret == AI_SUCCESS)
+  // Only UV0 uses the red channel. Other UV sets need the original image.
+  if (hasLightmap)
   {
-    std::string textureKey = this->FullTextureKey(texturePath.C_Str());
-    auto [texName, texData] = this->LoadTexture(
-        _scene, texturePath, this->GenerateTextureName(textureKey, "Lightmap"));
-    // Separate uv set so treat it as a separate texture
-    if (uvIdx > 0)
+    const auto key = this->FullTextureKey(lightmapPath.C_Str());
+    const auto name = this->GenerateTextureName(key, "Lightmap");
+    TextureUse *use = nullptr;
+    if (uvIdx == 0 && embeddedLightmap)
     {
-      pbr.SetLightMap(texName, uvIdx, texData);
+      // Only inspect the other materials when a red channel is requested.
+      if (_uses->empty())
+        *_uses = CollectTextureUses(_scene);
+      use = &(*_uses)[ToString(lightmapPath)];
+      const auto cached = this->imageCache.find(key);
+      if (cached != this->imageCache.end() && cached->second.occlusionOnly)
+        use->red = cached->second.data;
     }
-    // else split the occlusion data from the metallicRoughness texture
+    if (use && use->red)
+    {
+      pbr.SetLightMap(name, uvIdx, use->red);
+    }
     else
     {
-      if (!texData)
+      auto [texName, texData] = this->LoadTexture(_scene, lightmapPath, name);
+      if (uvIdx > 0)
+        pbr.SetLightMap(texName, uvIdx, texData);
+      else if (!texData)
+        gzerr << "Unable to load lightmap [" << key << "]" << std::endl;
+      else if (auto red = ExtractOcclusion(*texData))
       {
-        gzerr << "Texture [" << textureKey << "] not loaded, cannot extract "
-              << "lightmap channel" << std::endl;
-      }
-      else
-      {
-        // R channel contains the occlusion data
-        // Note we are using L_INT8 format to save memory, and it will be
-        // converted to RGBA by common::Image if requested by the renderer.
-        auto texRData = texData->ChannelData(Image::Channel::RED);
-        if (texRData.empty())
+        pbr.SetLightMap(texName, uvIdx, red);
+        if (use)
         {
-          gzerr << "Unable to extract channel data for lightmap\n";
-        }
-        else
-        {
-          auto tex = std::make_shared<Image>();
-          tex->SetFromData(texRData.data(), texData->Width(), texData->Height(),
-              Image::L_INT8);
-          pbr.SetLightMap(texName, uvIdx, tex);
+          // Replace the source only after any metallic-roughness split
+          // and only if no other material needs it in full color.
+          use->red = red;
+          if (!use->needsFullImage &&
+              (!use->metallicRoughness || this->splitMapCache.count(key)))
+            this->imageCache[key] = {red, true};
         }
       }
     }
@@ -877,9 +960,9 @@ std::pair<std::string, ImagePtr> AssimpLoader::Implementation::LoadTexture(
   // Check if the texture is embedded or not
   auto embeddedTexture = _scene->GetEmbeddedTexture(_texturePath.C_Str());
 
-  // Check if the texture is already in the cache
+  // A cached red channel cannot satisfy a request for the full image.
   auto it = this->imageCache.find(textureKey);
-  if (it != this->imageCache.end())
+  if (it != this->imageCache.end() && !it->second.occlusionOnly)
   {
     gzdbg << "Texture [" << textureKey << "] found in cache" << std::endl;
     if (embeddedTexture)
@@ -890,7 +973,7 @@ std::pair<std::string, ImagePtr> AssimpLoader::Implementation::LoadTexture(
     {
       ret.first = ToString(_texturePath);
     }
-    ret.second = it->second;
+    ret.second = it->second.data;
     return ret;
   }
 
@@ -903,7 +986,7 @@ std::pair<std::string, ImagePtr> AssimpLoader::Implementation::LoadTexture(
     ret.second = this->LoadEmbeddedTexture(embeddedTexture);
     if (_shouldCache)
     {
-      this->imageCache[textureKey] = ret.second;
+      this->imageCache[textureKey] = {ret.second};
     }
   }
   else
@@ -921,7 +1004,7 @@ std::pair<std::string, ImagePtr> AssimpLoader::Implementation::LoadTexture(
         ret.second->Load(textureKey, Image::PixelFormatType::RGBA_INT8);
         if (_shouldCache)
         {
-          this->imageCache[textureKey] = ret.second;
+          this->imageCache[textureKey] = {ret.second};
         }
       }
       else
@@ -1153,10 +1236,13 @@ Mesh *AssimpLoader::Load(const std::string &_filename)
   const std::string extension = this->dataPtr->GetFileExtension();
 
   // compute assimp root node transform
-  bool useIdentityRotation = (extension != "glb" && extension != "gltf");
+  const bool isGltf = extension == "glb" || extension == "gltf";
   auto transform = this->dataPtr->UpdatedRootNodeTransform(scene,
-    useIdentityRotation);
+    !isGltf);
   auto rootTransform = this->dataPtr->ConvertTransform(transform);
+
+  Implementation::TextureUses uses;
+  auto *embeddedUses = isGltf && scene->mNumTextures > 0 ? &uses : nullptr;
 
   // Add the materials first
   for (unsigned _matIdx = 0; _matIdx < scene->mNumMaterials; ++_matIdx)
@@ -1165,7 +1251,8 @@ Mesh *AssimpLoader::Load(const std::string &_filename)
     {
       continue;
     }
-    auto mat = this->dataPtr->CreateMaterial(scene, _matIdx, path);
+    auto mat = this->dataPtr->CreateMaterial(scene, _matIdx, path,
+        embeddedUses);
     // Warn if file is an OBJ file with real PBR information
     common::Pbr defaultPbr;
     if (extension == "obj" && *mat->PbrMaterial() != defaultPbr)

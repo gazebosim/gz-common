@@ -20,6 +20,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "gz/common/ColladaLoader.hh"
 #include "gz/common/Console.hh"
@@ -1436,6 +1437,86 @@ TEST_F(MeshManager, LoadGlTF2BoxExternalTexture)
 }
 
 /////////////////////////////////////////////////
+TEST_F(MeshManager, SharedPackedPbrTextures)
+{
+  auto *mgr = common::MeshManager::Instance();
+  const auto path = common::testing::TestFile(
+      "data", "gltf", "packed_pbr.gltf");
+  const auto *mesh = mgr->Load(path);
+  ASSERT_NE(nullptr, mesh);
+  ASSERT_EQ(4u, mesh->MaterialCount());
+
+  // Image 0 supplies all three channels to material 0. Material 1
+  // shares its occlusion, and material 3 shares its metallic-roughness.
+  const auto *packed = mesh->MaterialByIndex(0)->PbrMaterial();
+  const auto *sharedRed = mesh->MaterialByIndex(1)->PbrMaterial();
+  const auto *other = mesh->MaterialByIndex(2)->PbrMaterial();
+  const auto *sharedGB = mesh->MaterialByIndex(3)->PbrMaterial();
+  ASSERT_NE(nullptr, packed);
+  ASSERT_NE(nullptr, sharedRed);
+  ASSERT_NE(nullptr, other);
+  ASSERT_NE(nullptr, sharedGB);
+  ASSERT_NE(nullptr, packed->LightMapData());
+  ASSERT_NE(nullptr, packed->RoughnessMapData());
+  ASSERT_NE(nullptr, packed->MetalnessMapData());
+  EXPECT_EQ(std::vector<unsigned char>{11}, packed->LightMapData()->Data());
+  EXPECT_EQ(std::vector<unsigned char>{21}, packed->RoughnessMapData()->Data());
+  EXPECT_EQ(std::vector<unsigned char>{31}, packed->MetalnessMapData()->Data());
+  EXPECT_EQ(packed->LightMapData(), sharedRed->LightMapData());
+  EXPECT_EQ(nullptr, sharedRed->MetalnessMapData());
+  EXPECT_EQ(nullptr, sharedRed->RoughnessMapData());
+  EXPECT_EQ(packed->MetalnessMapData(), sharedGB->MetalnessMapData());
+  EXPECT_EQ(packed->RoughnessMapData(), sharedGB->RoughnessMapData());
+
+  // Material 2 uses image 1. Its channels must stay independent.
+  ASSERT_NE(nullptr, other->RoughnessMapData());
+  ASSERT_NE(nullptr, other->MetalnessMapData());
+  EXPECT_EQ(std::vector<unsigned char>{22}, other->RoughnessMapData()->Data());
+  EXPECT_EQ(std::vector<unsigned char>{32}, other->MetalnessMapData()->Data());
+}
+
+/////////////////////////////////////////////////
+TEST_F(MeshManager, MixedLightmapLifetime)
+{
+  auto *mgr = common::MeshManager::Instance();
+  const auto path = common::testing::TestFile(
+      "data", "gltf", "packed_pbr.gltf");
+  for (bool removeAll : {false, true})
+  {
+    const auto *mesh = mgr->Load(path);
+    ASSERT_NE(nullptr, mesh);
+    ASSERT_EQ(4u, mesh->MaterialCount());
+
+    // Image 1 supplies both a grayscale UV0 map and a full-color UV1 map.
+    const auto *uv0 = mesh->MaterialByIndex(2)->PbrMaterial();
+    const auto *uv1 = mesh->MaterialByIndex(3)->PbrMaterial();
+    ASSERT_NE(nullptr, uv0);
+    ASSERT_NE(nullptr, uv1);
+    ASSERT_NE(nullptr, uv0->LightMapData());
+    ASSERT_NE(nullptr, uv1->LightMapData());
+    EXPECT_EQ(0u, uv0->LightMapTexCoordSet());
+    EXPECT_EQ(1u, uv1->LightMapTexCoordSet());
+    EXPECT_EQ(std::vector<unsigned char>{12}, uv0->LightMapData()->Data());
+    const std::vector<unsigned char> rgba{12, 22, 32, 255};
+    EXPECT_EQ(rgba, uv1->LightMapData()->Data());
+
+    // The loader already caches the full image. Only the materials
+    // should keep the extra copy of the red channel alive.
+    std::weak_ptr<const common::Image> red = uv0->LightMapData();
+    if (removeAll)
+    {
+      mgr->RemoveAll();
+    }
+    else
+    {
+      ASSERT_TRUE(mgr->RemoveMesh(path));
+    }
+    EXPECT_FALSE(mgr->HasMesh(path));
+    EXPECT_TRUE(red.expired());
+  }
+}
+
+//////////////////////////////////////////////////
 // Use a fully featured glb test asset, including PBR textures, emissive maps
 // embedded textures, lightmaps, animations to test advanced glb features
 TEST_F(MeshManager, LoadGlbPbrAsset)
