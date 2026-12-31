@@ -1673,17 +1673,34 @@ void MeshManager::SetAssimpEnvs()
   std::string forceAssimpColladaEnv;
   common::env("GZ_MESH_FORCE_ASSIMP", forceAssimpEnv);
   common::env("GZ_COLLADA_FORCE_ASSIMP", forceAssimpColladaEnv);
+  // Default environment variable values
   this->dataPtr->forceAssimp = false;
-  this->dataPtr->forceAssimpCollada = false;
+  this->dataPtr->forceAssimpCollada = true;
   if (forceAssimpEnv == "true")
   {
-    gzmsg << "Using assimp to load all mesh formats"  << std::endl;
     this->dataPtr->forceAssimp = true;
+    if (forceAssimpColladaEnv == "false")
+    {
+      gzwarn << "Conflicting environment variables set. "
+             << "GZ_MESH_FORCE_ASSIMP is true and "
+             << "GZ_COLLADA_FORCE_ASSIMP is false, using assimp to load "
+             << "all mesh formats, including COLLADA." << std::endl;
+    }
+    else
+    {
+      gzmsg << "Using assimp to load all mesh formats" << std::endl;
+    }
   }
-  if (forceAssimpColladaEnv == "true")
+  else if (forceAssimpColladaEnv == "false")
   {
-    gzmsg << "Using assimp to load COLLADA meshes"  << std::endl;
-    this->dataPtr->forceAssimpCollada = true;
+    gzmsg << "Using ColladaLoader to load COLLADA meshes. ColladaLoader will "
+          << "be removed in a future release." << std::endl;
+    this->dataPtr->forceAssimpCollada = false;
+  }
+  else
+  {
+    gzmsg << "Using default mesh loaders (including AssimpLoader for "
+      << "COLLADA)." << std::endl;
   }
 }
 
