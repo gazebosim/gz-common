@@ -16,6 +16,7 @@
  */
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -442,6 +443,15 @@ std::vector<double> parseDoubles(const char *_str, size_t _reserveCount)
 }
 
 /////////////////////////////////////////////////
+/// \brief Check whether a character is COLLADA XML whitespace.
+/// \param[in] _ch Character to test.
+/// \return True when \c _ch is space, tab, carriage return, or newline.
+bool IsColladaWhitespace(char _ch)
+{
+  return _ch == ' ' || _ch == '\t' || _ch == '\r' || _ch == '\n';
+}
+
+/////////////////////////////////////////////////
 /// \brief Parse a whitespace-delimited list of unsigned integers from a
 /// string. Parsing stops at the first token that is not a non-negative
 /// integer fitting in unsigned int. This avoids the per-token std::string
@@ -461,11 +471,8 @@ std::vector<unsigned int> parseUints(const char *_str, size_t _reserveCount)
     // Skip whitespace ourselves so a leading '-' can be rejected:
     // strtoul silently wraps negative numbers to huge values, which would
     // become out-of-bounds indices downstream.
-    while (*start == ' ' || *start == '\t' || *start == '\r' ||
-           *start == '\n')
-    {
+    while (IsColladaWhitespace(*start))
       ++start;
-    }
     if (*start == '-')
     {
       gzerr << "Negative index in <p> element; truncating after "
@@ -505,6 +512,82 @@ unsigned int TexcoordIndexForSet(const GeometryIndices &_indices,
       return index;
   }
   return 0u;
+}
+
+/////////////////////////////////////////////////
+/// \brief Parse a non-negative integer \c offset attribute from a COLLADA
+/// \<input> XML element.
+/// \param[in] _inputXml Reference to the \<input> element.
+/// \param[in] _primitiveName Primitive name (for error logs).
+/// \param[in] _filename Source COLLADA file path (for error logs).
+/// \param[out] _offset Parsed non-negative offset on success.
+/// \return True if a valid non-negative integer offset was parsed.
+bool ParseInputOffset(const tinyxml2::XMLElement &_inputXml,
+    const char *_primitiveName, const std::string &_filename,
+    unsigned int &_offset)
+{
+  const char *attr = _inputXml.Attribute("offset");
+  if (!attr)
+  {
+    gzerr << _primitiveName << " input has missing offset attribute in "
+          << "Collada file[" << _filename << "]\n";
+    return false;
+  }
+
+  std::string_view sv(attr);
+  while (!sv.empty() && IsColladaWhitespace(sv.front()))
+    sv.remove_prefix(1);
+  while (!sv.empty() && IsColladaWhitespace(sv.back()))
+    sv.remove_suffix(1);
+
+  unsigned int val = 0u;
+  const char *end = sv.data() + sv.size();
+  const auto res = std::from_chars(sv.data(), end, val);
+  // Reject UINT_MAX so callers can compute max_offset + 1u without overflow.
+  if (res.ec != std::errc() || res.ptr != end ||
+      val == std::numeric_limits<unsigned int>::max())
+  {
+    gzerr << _primitiveName << " input has invalid offset attribute["
+          << attr << "] in Collada file[" << _filename << "]\n";
+    return false;
+  }
+
+  _offset = val;
+  return true;
+}
+
+/////////////////////////////////////////////////
+/// \brief Parse a COLLADA \<p> index list and validate its input stride.
+/// \param[in] _pStr Null-terminated text of the \<p> element.
+/// \param[in] _stride Per-vertex index stride (max offset + 1).
+/// \param[in] _primitiveName Primitive name (for error logs).
+/// \param[in] _filename Source COLLADA file path (for error logs).
+/// \param[out] _indices Parsed unsigned integer index list.
+/// \param[out] _values Scratch per-vertex index buffer sized to \c _stride.
+/// \return True when \c _stride is positive and fits in \c _indices.
+bool ParsePrimitiveIndices(const char *_pStr, unsigned int _stride,
+    const char *_primitiveName, const std::string &_filename,
+    std::vector<unsigned int> &_indices, std::vector<unsigned int> &_values)
+{
+  if (_stride == 0u)
+  {
+    gzerr << _primitiveName << " has no valid input offsets in Collada file["
+          << _filename << "]\n";
+    return false;
+  }
+
+  // parseUints() avoids per-token string allocations from split() + parseInt().
+  _indices = parseUints(_pStr, std::strlen(_pStr) / 2 + 1);
+  if (_stride > _indices.size())
+  {
+    gzerr << _primitiveName << " input stride[" << _stride
+          << "] exceeds <p> index count[" << _indices.size()
+          << "] in Collada file[" << _filename << "]\n";
+    return false;
+  }
+
+  _values.assign(_stride, 0u);
+  return true;
 }
 
 /////////////////////////////////////////////////
@@ -2266,15 +2349,20 @@ void ColladaLoader::Implementation::LoadPolylist(
   if (_mesh->HasSkeleton())
     bindShapeMat = _mesh->MeshSkeleton()->BindShapeTransform();
 
-  // read input elements. A vector of int is used because there can be
-  // multiple TEXCOORD inputs.
-  std::map<const unsigned int, std::set<int>> inputs;
-  unsigned int inputSize = 0;
+  // read input elements.
+  std::map<const unsigned int, std::set<unsigned int>> inputs;
+  unsigned int inputSize = 0u;
   while (polylistInputXml)
   {
     std::string semantic = polylistInputXml->Attribute("semantic");
     std::string source = polylistInputXml->Attribute("source");
-    std::string offset = polylistInputXml->Attribute("offset");
+    unsigned int offset = 0u;
+    if (!ParseInputOffset(*polylistInputXml, "Polylist", this->filename,
+        offset))
+    {
+      return;
+    }
+    inputSize = std::max(inputSize, offset + 1u);
     if (semantic == "VERTEX")
     {
       unsigned int count = norms->size();
@@ -2282,17 +2370,16 @@ void ColladaLoader::Implementation::LoadPolylist(
           positionDupMap, normalDupMap);
       if (norms->size() > count)
         combinedVertNorms = true;
-      inputs[VERTEX].insert(gz::math::parseInt(offset));
+      inputs[VERTEX].insert(offset);
     }
     else if (semantic == "NORMAL")
     {
       this->LoadNormals(source, _transform, norms, normalDupMap);
       combinedVertNorms = false;
-      inputs[NORMAL].insert(gz::math::parseInt(offset));
+      inputs[NORMAL].insert(offset);
     }
     else if (semantic == "TEXCOORD")
     {
-      int offsetInt = gz::math::parseInt(offset);
       unsigned int set = 0u;
       auto setStr = polylistInputXml->Attribute("set");
       if (setStr)
@@ -2303,21 +2390,18 @@ void ColladaLoader::Implementation::LoadPolylist(
       if (!texDupMap[set])
         texDupMap[set] =
           std::make_shared<std::unordered_map<unsigned int, unsigned int>>();
-      inputs[TEXCOORD].insert(offsetInt);
-      texcoordsOffsetToSet.emplace_back(offsetInt, set);
+      inputs[TEXCOORD].insert(offset);
+      texcoordsOffsetToSet.emplace_back(offset, set);
     }
     else
     {
-      inputs[otherSemantics++].insert(gz::math::parseInt(offset));
+      inputs[otherSemantics++].insert(offset);
       gzwarn << "Polylist input semantic: '" << semantic << "' is currently"
           << " not supported" << std::endl;
     }
 
     polylistInputXml = polylistInputXml->NextSiblingElement("input");
   }
-
-  for (const auto &input : inputs)
-    inputSize += input.second.size();
 
   // read vcount
   // break poly into triangles
@@ -2342,17 +2426,20 @@ void ColladaLoader::Implementation::LoadPolylist(
   }
   const char *pStr = pXml->GetText();
 
+  std::vector<unsigned int> indices;
+  std::vector<unsigned int> values;
+  if (!ParsePrimitiveIndices(pStr, inputSize, "Polylist", this->filename,
+      indices, values))
+  {
+    return;
+  }
+
   // vertexIndexMap is a map of collada vertex index to Gazebo submesh vertex
   // indices, used for identifying vertices that can be shared.
   std::unordered_map<unsigned int, std::vector<GeometryIndices>> vertexIndexMap;
   // Reserve based on the number of positions to avoid rehashing.
   vertexIndexMap.reserve(verts->size());
-  std::vector<unsigned int> values(inputSize, 0);
 
-  // Parse the index array directly (avoids ~1 string allocation per index
-  // that split() + parseInt() would incur).
-  std::vector<unsigned int> indices = parseUints(pStr,
-      std::strlen(pStr) / 2 + 1);
   std::size_t polyStart = 0;
   for (unsigned int l = 0; l < vcounts.size(); ++l)
   {
@@ -2363,8 +2450,7 @@ void ColladaLoader::Implementation::LoadPolylist(
     // The last triangle of this polygon reads up to and including index
     // polyStart + vcounts[l]*inputSize - 1. Stop cleanly when the <p>
     // element holds fewer indices than <vcount> declares.
-    if (polyStart + static_cast<std::size_t>(vcounts[l]) * inputSize >
-        indices.size())
+    if (vcounts[l] > (indices.size() - polyStart) / inputSize)
     {
       gzerr << "Polylist <p> element has fewer indices than its <vcount> "
             << "declares; truncating after " << l << " polygon(s).\n";
@@ -2619,11 +2705,10 @@ void ColladaLoader::Implementation::LoadTriangles(
   bool hasVertices = false;
   bool hasNormals = false;
   bool hasTexcoords = false;
-  unsigned int offsetSize = 0;
 
-  // read input elements. A vector of int is used because there can be
-  // multiple TEXCOORD inputs.
-  std::map<const unsigned int, std::set<int>> inputs;
+  // read input elements.
+  std::map<const unsigned int, std::set<unsigned int>> inputs;
+  unsigned int offsetSize = 0u;
 
   // look up table of position/normal/texcoord duplicate indices
   std::unordered_map<unsigned int, DuplicateMapPtr> texDupMap;
@@ -2636,7 +2721,13 @@ void ColladaLoader::Implementation::LoadTriangles(
   {
     std::string semantic = trianglesInputXml->Attribute("semantic");
     std::string source = trianglesInputXml->Attribute("source");
-    std::string offset = trianglesInputXml->Attribute("offset");
+    unsigned int offset = 0u;
+    if (!ParseInputOffset(*trianglesInputXml, "Triangles", this->filename,
+        offset))
+    {
+      return;
+    }
+    offsetSize = std::max(offsetSize, offset + 1u);
     if (semantic == "VERTEX")
     {
       unsigned int count = norms->size();
@@ -2644,21 +2735,20 @@ void ColladaLoader::Implementation::LoadTriangles(
           positionDupMap, normalDupMap);
       if (norms->size() > count)
         combinedVertNorms = true;
-      inputs[VERTEX].insert(gz::math::parseInt(offset));
+      inputs[VERTEX].insert(offset);
       hasVertices = true;
     }
     else if (semantic == "NORMAL")
     {
       this->LoadNormals(source, _transform, norms, normalDupMap);
       combinedVertNorms = false;
-      inputs[NORMAL].insert(gz::math::parseInt(offset));
+      inputs[NORMAL].insert(offset);
 
       if (!norms->empty())
         hasNormals = true;
     }
     else if (semantic == "TEXCOORD")
     {
-      int offsetInt = gz::math::parseInt(offset);
       unsigned int set = 0u;
       auto setStr = trianglesInputXml->Attribute("set");
       if (setStr)
@@ -2669,21 +2759,18 @@ void ColladaLoader::Implementation::LoadTriangles(
       if (!texDupMap[set])
         texDupMap[set] =
           std::make_shared<std::unordered_map<unsigned int, unsigned int>>();
-      inputs[TEXCOORD].insert(offsetInt);
-      texcoordsOffsetToSet.emplace_back(offsetInt, set);
+      inputs[TEXCOORD].insert(offset);
+      texcoordsOffsetToSet.emplace_back(offset, set);
       hasTexcoords = true;
     }
     else
     {
-      inputs[otherSemantics++].insert(gz::math::parseInt(offset));
+      inputs[otherSemantics++].insert(offset);
       gzwarn << "Triangle input semantic: '" << semantic << "' is currently"
           << " not supported" << std::endl;
     }
     trianglesInputXml = trianglesInputXml->NextSiblingElement("input");
   }
-
-  for (const auto &input : inputs)
-    offsetSize += input.second.size();
 
   tinyxml2::XMLElement *pXml = _trianglesXml->FirstChildElement("p");
   if (!pXml || !pXml->GetText())
@@ -2718,6 +2805,14 @@ void ColladaLoader::Implementation::LoadTriangles(
   }
   const char *pStr = pXml->GetText();
 
+  std::vector<unsigned int> indices;
+  std::vector<unsigned int> values;
+  if (!ParsePrimitiveIndices(pStr, offsetSize, "Triangles", this->filename,
+      indices, values))
+  {
+    return;
+  }
+
   // Collada format allows normals and texcoords to have their own set of
   // indices for more efficient storage of data but opengl only supports one
   // index buffer. So we need to reorder normals/texcoord to match the vertex
@@ -2730,14 +2825,9 @@ void ColladaLoader::Implementation::LoadTriangles(
   // Reserve based on the number of positions to avoid rehashing.
   vertexIndexMap.reserve(verts->size());
 
-  std::vector<unsigned int> values(offsetSize);
-  // Parse the index array directly (avoids ~1 string allocation per index
-  // that split() + parseInt() would incur). The loop bound also skips a
-  // trailing incomplete tuple in a truncated <p> element.
-  std::vector<unsigned int> indices = parseUints(pStr,
-      std::strlen(pStr) / 2 + 1);
-
-  for (std::size_t j = 0; j + offsetSize <= indices.size(); j += offsetSize)
+  // The loop bound also skips a trailing incomplete tuple in a truncated <p>
+  // element.
+  for (std::size_t j = 0; offsetSize <= indices.size() - j; j += offsetSize)
   {
     for (unsigned int i = 0; i < offsetSize; ++i)
       values[i] = indices[j+i];
