@@ -247,7 +247,16 @@ bool URIAuthority::Valid(const std::string &_str, bool _emptyHostValid)
     // IPV6 must be surrounded by square brackets [ ].
     if (ipv6EndIndex == std::string::npos)
       return false;
-    host = str.substr(ipv6StartIndex, ipv6EndIndex);
+    // The host must start with the only opening bracket.
+    if (str.rfind("[") != userInfoIndex)
+      return false;
+    host = str.substr(ipv6StartIndex, ipv6EndIndex - ipv6StartIndex + 1);
+
+    // Only a port can follow the closing bracket.
+    const std::string rest = str.substr(ipv6EndIndex + 1);
+    if (!rest.empty() && (rest[0] != ':' ||
+        rest.find_first_not_of("0123456789", 1) != std::string::npos))
+      return false;
   }
   // Is a port specified?
   else if (str.find(":", userInfoIndex) != std::string::npos)
@@ -333,7 +342,8 @@ bool URIAuthority::Parse(const std::string &_str, bool _emptyHostValid)
   if (ipv6StartIndex != std::string::npos)
   {
     auto ipv6EndIndex = _str.find("]", ipv6StartIndex);
-    this->dataPtr->host = _str.substr(ipv6StartIndex, ipv6EndIndex);
+    this->dataPtr->host = _str.substr(ipv6StartIndex,
+        ipv6EndIndex - ipv6StartIndex + 1);
   }
   // Is a port specified?
   else if (_str.find(":", userInfoIndex) != std::string::npos)
