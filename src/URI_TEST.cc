@@ -842,6 +842,71 @@ TEST(URITEST, URIAuthority)
 }
 
 //////////////////////////////////////////////////
+TEST(URITEST, URIAuthorityIPv6)
+{
+  // Every combination of user info and port
+  for (const std::string userInfo : {"", "u", "john.doe"})
+  {
+    for (const std::string host : {"[::1]", "[2001:db8::7]",
+                                   "[::ffff:192.0.2.1]"})
+    {
+      for (const int port : {-1, 0, 80, 8080})
+      {
+        const std::string str = "//" + (userInfo.empty() ? "" : userInfo + "@")
+          + host + (port < 0 ? "" : ":" + std::to_string(port));
+        SCOPED_TRACE(str);
+        EXPECT_TRUE(URIAuthority::Valid(str));
+
+        URIAuthority auth;
+        ASSERT_TRUE(auth.Parse(str));
+        EXPECT_EQ(userInfo, auth.UserInfo());
+        EXPECT_EQ(host, auth.Host());
+        EXPECT_EQ(port, auth.Port().value_or(-1));
+        EXPECT_EQ(str, auth.Str());
+
+        const std::string uriStr = "https:" + str + "/a/b?c=d#e";
+        URI uri(uriStr, true);
+        ASSERT_TRUE(uri.Authority());
+        EXPECT_EQ(auth.Host(), uri.Authority()->Host());
+        EXPECT_EQ(auth.Port(), uri.Authority()->Port());
+        EXPECT_EQ("/a/b", uri.Path().Str());
+        EXPECT_EQ(uriStr, uri.Str());
+      }
+    }
+  }
+
+  // An empty port is allowed, and is the same as no port
+  for (const std::string str : {"//[::1]:", "//john@[::1]:"})
+  {
+    SCOPED_TRACE(str);
+    URIAuthority auth;
+    ASSERT_TRUE(auth.Parse(str));
+    EXPECT_EQ("[::1]", auth.Host());
+    EXPECT_FALSE(auth.Port());
+  }
+
+  for (const std::string userInfo : {"", "john@"})
+  {
+    for (const std::string hostPort : {
+        // Missing bracket
+        "[::1", "[::1:80",
+        // Text between the host and the port
+        "[::1]a", "[::1]a:80", "[::1]80", "[::1]]:80", "[::1] :80",
+        // Bad port
+        "[::1]:a", "[::1]:8a", "[::1]:-1", "[::1]:80:90",
+        // Bracket in the wrong place
+        "a[::1]", "a[::1]:80", "a:[80]", "a:[", "[[::1]]:80", "[::1]:["})
+    {
+      const std::string str = "//" + userInfo + hostPort;
+      SCOPED_TRACE(str);
+      EXPECT_FALSE(URIAuthority::Valid(str));
+      EXPECT_FALSE(URIAuthority().Parse(str));
+      EXPECT_FALSE(URI::Valid("https:" + str + "/a"));
+    }
+  }
+}
+
+/////////////////////////////////////////////////
 TEST(URITEST, File)
 {
   URI uri;
