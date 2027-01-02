@@ -99,3 +99,20 @@ TEST(DataFrameTests, ComplexCSV)
   ASSERT_TRUE(pressure.has_value());
   EXPECT_DOUBLE_EQ(101487.5, pressure.value());
 }
+
+/////////////////////////////////////////////////
+TEST(DataFrameTests, EmptyQuotedColumnName)
+{
+  std::stringstream ss;
+  ss << "t,x,y,z,\"\"" << std::endl
+     << "0,0,0,0,25.2" << std::endl;
+
+  using DataT =
+      math::InMemoryTimeVaryingVolumetricGrid<double, double, double>;
+  using DataFrameT = common::DataFrame<std::string, DataT>;
+  const auto df = common::IO<DataFrameT>::ReadFrom(
+      common::CSVIStreamIterator(ss), common::CSVIStreamIterator());
+  const auto keys = df.Keys();
+  ASSERT_EQ(keys.size(), 1);
+  EXPECT_EQ(keys[0], "");
+}

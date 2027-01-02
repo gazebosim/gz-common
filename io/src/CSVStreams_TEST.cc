@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gz/common/CSVStreams.hh"
@@ -106,8 +107,63 @@ TEST(CSVStreams, CanParseCSVRows)
 }
 
 /////////////////////////////////////////////////
+TEST(CSVStreams, CanParseQuotesInQuotedFields)
+{
+  const std::vector<std::pair<std::string, std::vector<std::string>>> cases{
+    {R"("")", {""}},
+    {R"("",1)", {"", "1"}},
+    {R"(a,"",b)", {"a", "", "b"}},
+    {R"(a,"")", {"a", ""}},
+    {R"("","")", {"", ""}},
+    {R"("""")", {"\""}},
+    {R"("""""")", {"\"\""}},
+    {R"("a""b",1)", {"a\"b", "1"}},
+    {R"("""a""",1)", {"\"a\"", "1"}},
+    {R"(""",",1)", {"\",", "1"}},
+  };
+  for (const auto &[text, expectedRow] : cases)
+  {
+    SCOPED_TRACE(text);
+    std::vector<std::string> row;
+
+    std::stringstream lastRow(text);
+    EXPECT_TRUE(ParseCSVRow(lastRow, row, CSVDialect::Unix));
+    EXPECT_EQ(row, expectedRow);
+    EXPECT_FALSE(ParseCSVRow(lastRow, row, CSVDialect::Unix));
+
+    std::stringstream sstream(text + "\nnext\n");
+    EXPECT_TRUE(ParseCSVRow(sstream, row, CSVDialect::Unix));
+    EXPECT_EQ(row, expectedRow);
+    EXPECT_TRUE(ParseCSVRow(sstream, row, CSVDialect::Unix));
+    EXPECT_EQ(row, std::vector<std::string>{"next"});
+  }
+
+  {
+    std::stringstream sstream("'';'''';'a;''b';c|");
+    std::vector<std::string> row;
+    EXPECT_TRUE(ParseCSVRow(sstream, row, CSVDialect{';', '|', '\''}));
+    const std::vector<std::string> expectedRow{"", "'", "a;'b", "c"};
+    EXPECT_EQ(row, expectedRow);
+  }
+}
+
+/////////////////////////////////////////////////
 TEST(CSVStreams, CanHandleInvalidCSVRows)
 {
+  {
+    std::stringstream sstream;
+    sstream << "\"\"\"";
+    std::vector<std::string> row;
+    EXPECT_FALSE(ParseCSVRow(sstream, row, CSVDialect::Unix));
+  }
+
+  {
+    std::stringstream sstream;
+    sstream << "\"\"foo";
+    std::vector<std::string> row;
+    EXPECT_FALSE(ParseCSVRow(sstream, row, CSVDialect::Unix));
+  }
+
   {
     std::stringstream sstream;
     std::vector<std::string> row;
