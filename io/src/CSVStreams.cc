@@ -85,6 +85,7 @@ std::istream &ParseCSVRow(
   enum {
     FIELD_START = 0,
     ESCAPED_FIELD,
+    ESCAPED_FIELD_QUOTE,
     NONESCAPED_FIELD,
     FIELD_END,
     RECORD_END
@@ -103,6 +104,13 @@ std::istream &ParseCSVRow(
           state = ESCAPED_FIELD;
           break;
         }
+        if (token.type == CSVToken::TEXT && token.character == _dialect.quote)
+        {
+          // Two quotes: the first one opens the field, the next token tells
+          // whether the second one closes it or escapes another quote.
+          state = ESCAPED_FIELD_QUOTE;
+          break;
+        }
         state = NONESCAPED_FIELD;
         [[fallthrough]];
       case NONESCAPED_FIELD:
@@ -113,6 +121,17 @@ std::istream &ParseCSVRow(
         }
         state = FIELD_END;
         [[fallthrough]];
+      case ESCAPED_FIELD_QUOTE:
+        if (state == ESCAPED_FIELD_QUOTE && token.character == _dialect.quote)
+        {
+          text << token.character;
+          if (token.type == CSVToken::QUOTE)
+          {
+            state = ESCAPED_FIELD;
+          }
+          break;
+        }
+        [[fallthrough]];
       case FIELD_END:
         switch (token.type)
         {
@@ -122,7 +141,7 @@ std::istream &ParseCSVRow(
             break;
           case CSVToken::TERMINATOR:
             if (token.character != static_cast<char>(EOF) || !_row.empty() ||
-                text.tellp() > 0)
+                text.tellp() > 0 || state == ESCAPED_FIELD_QUOTE)
             {
               _row.push_back(text.str());
               state = RECORD_END;
